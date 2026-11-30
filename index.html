@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Gestor de Aluguéis - Recibos & Cobranças</title>
+  <meta name="theme-color" content="#2563eb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="description" content="Sistema de gestão de aluguel, geração de recibos em PDF e cobrança via WhatsApp.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Top Header Navigation -->
+  <header>
+    <div class="header-container">
+      <div class="brand">
+        <div class="brand-icon">🏠</div>
+        <span>Gestor de Aluguéis</span>
+      </div>
+
+      <nav class="nav-tabs">
+        <button class="nav-tab-btn active" data-target="panelDashboard">
+          📊 <span>Painel</span>
+        </button>
+        <button class="nav-tab-btn" data-target="panelProperties">
+          🏢 <span>Imóveis</span>
+        </button>
+        <button class="nav-tab-btn" data-target="panelProfile">
+          ⚙️ <span>Locador & Pix</span>
+        </button>
+        <button class="nav-tab-btn" data-target="panelBackup">
+          💾 <span>Backup</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main Body Content -->
+  <main>
+
+    <!-- 1. PAINEL MENSAL (DASHBOARD) -->
+    <section id="panelDashboard" class="section-panel active">
+      <div class="filter-bar">
+        <div class="month-selector">
+          <label for="selectedMonth" style="font-weight: 700; font-size: 0.9rem;">Mês:</label>
+          <select id="selectedMonth"></select>
+          <select id="selectedYear"></select>
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="openPropertyModal()">+ Novo Imóvel</button>
+      </div>
+
+      <!-- Financial Statistics -->
+      <div class="stats-grid">
+        <div class="stat-card primary">
+          <span class="stat-label">Total a Receber</span>
+          <span class="stat-value" id="statTotalExpected">R$ 0,00</span>
+        </div>
+        <div class="stat-card success">
+          <span class="stat-label">Já Recebido</span>
+          <span class="stat-value" id="statTotalReceived">R$ 0,00</span>
+        </div>
+        <div class="stat-card warning">
+          <span class="stat-label">Pendente</span>
+          <span class="stat-value" id="statTotalPending">R$ 0,00</span>
+        </div>
+        <div class="stat-card danger">
+          <span class="stat-label">Atrasado</span>
+          <span class="stat-value" id="statTotalLate">R$ 0,00</span>
+        </div>
+      </div>
+
+      <!-- Rent Table -->
+      <div class="card">
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Imóvel</th>
+                <th>Inquilino</th>
+                <th>Vencimento</th>
+                <th>Valor Total</th>
+                <th>Status</th>
+                <th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="monthlyRentsTableBody">
+              <!-- Preenchido via app.js -->
+            </tbody>
+          </table>
+        </div>
+        <div id="dashboardEmptyState" class="empty-state" style="display: none;">
+          <p>Nenhum imóvel ou aluguel para exibir neste mês.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. CADASTRO DE IMÓVEIS -->
+    <section id="panelProperties" class="section-panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Imóveis & Inquilinos</h2>
+        <button class="btn btn-primary" onclick="openPropertyModal()">+ Adicionar Novo Imóvel</button>
+      </div>
+      <div class="card">
+        <div id="propertiesList">
+          <!-- Tabela de propriedades preenchida via app.js -->
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. PERFIL DO LOCADOR & CHAVE PIX -->
+    <section id="panelProfile" class="section-panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Dados do Locador & Pagamento</h2>
+      </div>
+      <div class="card">
+        <div class="card-body">
+          <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.5rem;">
+            Preencha esses dados uma única vez. Eles serão usados automaticamente para preencher o 
+            <strong>Recibo Formal</strong> e a <strong>Mensagem de Cobrança via WhatsApp</strong>.
+          </p>
+          <form id="landlordProfileForm">
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="landlordName">Nome Completo do Locador *</label>
+                <input type="text" id="landlordName" class="form-control" placeholder="Ex: Lucas Ferreira Silva" required>
+              </div>
+
+              <div class="form-group">
+                <label for="landlordCpf">CPF do Locador</label>
+                <input type="text" id="landlordCpf" class="form-control" placeholder="000.000.000-00">
+              </div>
+
+              <div class="form-group">
+                <label for="landlordPhone">Telefone de Contato</label>
+                <input type="text" id="landlordPhone" class="form-control" placeholder="(11) 99999-9999">
+              </div>
+
+              <div class="form-group">
+                <label for="landlordCity">Cidade / UF (para o recibo) *</label>
+                <input type="text" id="landlordCity" class="form-control" placeholder="Ex: São Paulo - SP" required>
+              </div>
+
+              <div class="form-group">
+                <label for="landlordPixType">Tipo de Chave Pix</label>
+                <select id="landlordPixType" class="form-control">
+                  <option value="CPF">CPF</option>
+                  <option value="Celular">Celular</option>
+                  <option value="E-mail">E-mail</option>
+                  <option value="Chave Aleatória">Chave Aleatória</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="landlordPixKey">Sua Chave Pix *</label>
+                <input type="text" id="landlordPixKey" class="form-control" placeholder="Digite sua chave Pix" required>
+              </div>
+
+              <div class="form-group full-width">
+                <label for="landlordCustomMsg">Modelo da Mensagem de Cobrança (WhatsApp)</label>
+                <textarea id="landlordCustomMsg" class="form-control"></textarea>
+                <small style="color: var(--text-muted); font-size: 0.78rem;">
+                  Tags dinâmicas disponíveis: {inquilino}, {imovel}, {mes_ano}, {valor}, {vencimento}, {chave_pix}, {titular}
+                </small>
+              </div>
+            </div>
+
+            <div style="margin-top: 1.5rem; text-align: right;">
+              <button type="submit" class="btn btn-primary">Salvar Configurações</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. BACKUP & SEGURANÇA -->
+    <section id="panelBackup" class="section-panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Backup e Segurança dos Dados</h2>
+      </div>
+      <div class="card">
+        <div class="card-body">
+          <p style="color: var(--text-muted); font-size: 0.95rem; line-height: 1.6; margin-bottom: 1.5rem;">
+            Os dados dos seus imóveis, aluguéis e recibos ficam gravados com segurança apenas no seu navegador. 
+            Você pode baixar uma cópia de segurança a qualquer momento para guardar no seu computador ou transferir para outro celular.
+          </p>
+
+          <div style="display: flex; flex-wrap: wrap; gap: 1rem;">
+            <button class="btn btn-primary" onclick="exportBackup()">
+              📥 Fazer Download do Backup (.json)
+            </button>
+            
+            <label class="btn btn-secondary" style="cursor: pointer;">
+              📤 Restaurar Backup de Arquivo
+              <input type="file" id="importBackupFile" accept=".json" style="display: none;" onchange="importBackup(event)">
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- MODAL: CADASTRAR / EDITAR IMÓVEL -->
+  <div class="modal-backdrop" id="propertyModal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 id="propertyModalTitle">Novo Imóvel & Inquilino</h3>
+        <button class="modal-close" onclick="closeModal('propertyModal')">&times;</button>
+      </div>
+      <form id="propertyForm">
+        <div class="modal-body">
+          <input type="hidden" id="propertyId">
+          <div class="form-grid">
+            <div class="form-group full-width">
+              <label for="propName">Identificação / Endereço do Imóvel *</label>
+              <input type="text" id="propName" class="form-control" placeholder="Ex: Casa 2 - Rua das Palmeiras, 120" required>
+            </div>
+
+            <div class="form-group">
+              <label for="tenantName">Nome do Inquilino *</label>
+              <input type="text" id="tenantName" class="form-control" placeholder="Nome completo" required>
+            </div>
+
+            <div class="form-group">
+              <label for="tenantPhone">WhatsApp / Telefone *</label>
+              <input type="text" id="tenantPhone" class="form-control" placeholder="(11) 98765-4321" required>
+            </div>
+
+            <div class="form-group">
+              <label for="tenantCpf">CPF do Inquilino</label>
+              <input type="text" id="tenantCpf" class="form-control" placeholder="000.000.000-00">
+            </div>
+
+            <div class="form-group">
+              <label for="dueDay">Dia do Vencimento *</label>
+              <input type="number" id="dueDay" class="form-control" min="1" max="31" placeholder="Ex: 10" required>
+            </div>
+
+            <div class="form-group">
+              <label for="rentAmount">Valor do Aluguel (R$) *</label>
+              <input type="number" id="rentAmount" class="form-control" step="0.01" min="0" placeholder="0.00" required>
+            </div>
+
+            <div class="form-group">
+              <label for="condoAmount">Taxa de Condomínio (R$)</label>
+              <input type="number" id="condoAmount" class="form-control" step="0.01" min="0" placeholder="0.00">
+            </div>
+
+            <div class="form-group">
+              <label for="iptuAmount">IPTU / Outras taxas (R$)</label>
+              <input type="number" id="iptuAmount" class="form-control" step="0.01" min="0" placeholder="0.00">
+            </div>
+
+            <div class="form-group full-width">
+              <label for="propNotes">Observações do Contrato (opcional)</label>
+              <input type="text" id="propNotes" class="form-control" placeholder="Ex: Depósito caução de 2 meses, contrato vence em Dez/2027">
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('propertyModal')">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Salvar Imóvel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: COBRANÇA WHATSAPP -->
+  <div class="modal-backdrop" id="billingModal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>Lembrete de Cobrança</h3>
+        <button class="modal-close" onclick="closeModal('billingModal')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 0.75rem;">
+          Esta mensagem já foi personalizada com o valor total, vencimento e sua chave Pix:
+        </p>
+        <div class="whatsapp-preview">
+          <div class="whatsapp-bubble" id="whatsappPreviewText"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="copyBillingMessage()">📋 Copiar Texto</button>
+        <button type="button" class="btn btn-whatsapp" onclick="sendWhatsAppMessage()">💬 Abrir no WhatsApp</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RECIBO FORMAL EM PDF -->
+  <div class="modal-backdrop" id="receiptModal">
+    <div class="modal-content" style="max-width: 750px;">
+      <div class="modal-header">
+        <h3>Recibo Formal de Pagamento</h3>
+        <button class="modal-close" onclick="closeModal('receiptModal')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="receipt-paper" id="receiptPaperContent">
+          <!-- Conteúdo gerado dinamicamente -->
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('receiptModal')">Fechar</button>
+        <button type="button" class="btn btn-primary" onclick="printReceipt()">🖨️ Imprimir / Salvar em PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Box -->
+  <div id="toast">Notificação</div>
+
+  <script src="app.js"></script>
+</body>
+</html>
