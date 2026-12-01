@@ -107,6 +107,76 @@ header {
   box-shadow: var(--shadow-sm);
 }
 
+.nav-badge {
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.1rem 0.45rem;
+  border-radius: 9999px;
+  line-height: 1.2;
+}
+
+.nav-badge.warning {
+  background: var(--warning);
+  color: #ffffff;
+}
+
+/* Alert Banner */
+.alert-banner {
+  background: var(--danger-light);
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  padding: 0.85rem 1.15rem;
+  border-radius: var(--radius-md);
+  margin-bottom: 1.25rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-size: 0.9rem;
+}
+
+/* Filter Pills (Contas em Aberto) */
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.pill-btn {
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  padding: 0.45rem 0.9rem;
+  border-radius: 9999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.pill-btn:hover {
+  background: #e2e8f0;
+  color: var(--text-main);
+}
+
+.pill-btn.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.inline-date-selects {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.inline-date-selects .form-control {
+  flex: 1;
+}
+
 /* Main Container */
 main {
   flex: 1;
@@ -364,7 +434,7 @@ table.data-table tr:hover {
 /* Forms */
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 1.2rem;
 }
 
@@ -382,6 +452,11 @@ table.data-table tr:hover {
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--text-main);
+}
+
+.form-hint {
+  font-size: 0.78rem;
+  color: var(--text-muted);
 }
 
 .form-control {
@@ -649,8 +724,12 @@ textarea.form-control {
   }
 
   .nav-tabs {
-    justify-content: center;
+    justify-content: flex-start;
     overflow-x: auto;
+  }
+
+  .nav-tab-btn {
+    white-space: nowrap;
   }
   
   .filter-bar {
@@ -663,25 +742,34 @@ textarea.form-control {
   }
 }
 
-/* PRINT MEDIA STYLES - Produces clean A4 PDF/paper */
+/* PRINT MEDIA STYLES - Produces clean single-page A4 PDF/paper without browser header/footer */
 @media print {
-  body {
+  @page {
+    size: A4;
+    margin: 0;
+  }
+
+  html, body {
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 1.4cm !important;
     background: #ffffff !important;
     color: #000000 !important;
   }
 
-  header, .filter-bar, .stats-grid, .nav-tabs, .panel-header, 
-  .modal-header, .modal-footer, #toast, .action-group, .btn,
-  .section-panel:not(.print-target) {
+  header, main, #propertyModal, #billingModal,
+  .modal-header, .modal-footer, #toast, .action-group, .btn {
     display: none !important;
   }
 
-  .modal-backdrop {
+  #receiptModal.open {
     position: static !important;
     background: none !important;
     backdrop-filter: none !important;
     display: block !important;
     padding: 0 !important;
+    margin: 0 !important;
   }
 
   .modal-content {
@@ -690,6 +778,7 @@ textarea.form-control {
     max-height: none !important;
     border: none !important;
     padding: 0 !important;
+    margin: 0 !important;
   }
 
   .modal-body {
@@ -699,14 +788,31 @@ textarea.form-control {
 
   .receipt-paper {
     border: 2px solid #000000 !important;
-    padding: 2.5cm !important;
+    padding: 1.3cm !important;
     margin: 0 !important;
     width: 100% !important;
     page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .receipt-header {
+    margin-bottom: 1rem !important;
+    padding-bottom: 0.75rem !important;
+  }
+
+  .receipt-body {
+    line-height: 1.65 !important;
+    margin-bottom: 1rem !important;
+  }
+
+  .receipt-footer {
+    margin-top: 1.5rem !important;
+    gap: 2rem !important;
   }
 
   .receipt-title {
     color: #000000 !important;
+    font-size: 1.55rem !important;
   }
 
   .receipt-value-box {

@@ -24,6 +24,10 @@
         <button class="nav-tab-btn active" data-target="panelDashboard">
           📊 <span>Painel</span>
         </button>
+        <button class="nav-tab-btn" data-target="panelOpenBills">
+          🔔 <span>Contas em Aberto</span>
+          <span class="nav-badge" id="openBillsNavBadge" style="display: none;">0</span>
+        </button>
         <button class="nav-tab-btn" data-target="panelProperties">
           🏢 <span>Imóveis</span>
         </button>
@@ -50,6 +54,8 @@
         </div>
         <button class="btn btn-primary btn-sm" onclick="openPropertyModal()">+ Novo Imóvel</button>
       </div>
+
+      <div id="overdueAlertBanner" class="alert-banner" style="display: none;"></div>
 
       <!-- Financial Statistics -->
       <div class="stats-grid">
@@ -96,7 +102,69 @@
       </div>
     </section>
 
-    <!-- 2. CADASTRO DE IMÓVEIS -->
+    <!-- 2. CONTAS EM ABERTO (TODOS OS MESES) -->
+    <section id="panelOpenBills" class="section-panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Contas em Aberto</h2>
+          <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 0.2rem;">
+            Todas as parcelas pendentes e atrasadas de todos os meses até o mês atual.
+          </p>
+        </div>
+        <div class="filter-pills">
+          <button type="button" class="pill-btn active" data-open-filter="all" onclick="setOpenBillsFilter('all')">
+            Todas (<span id="countOpenAll">0</span>)
+          </button>
+          <button type="button" class="pill-btn" data-open-filter="late" onclick="setOpenBillsFilter('late')">
+            Atrasadas (<span id="countOpenLate">0</span>)
+          </button>
+          <button type="button" class="pill-btn" data-open-filter="pending" onclick="setOpenBillsFilter('pending')">
+            Pendentes (<span id="countOpenPending">0</span>)
+          </button>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card primary">
+          <span class="stat-label">Total em Aberto</span>
+          <span class="stat-value" id="statOpenTotal">R$ 0,00</span>
+        </div>
+        <div class="stat-card danger">
+          <span class="stat-label">Total Atrasado</span>
+          <span class="stat-value" id="statOpenLate">R$ 0,00</span>
+        </div>
+        <div class="stat-card warning">
+          <span class="stat-label">Pendente (No Prazo)</span>
+          <span class="stat-value" id="statOpenPending">R$ 0,00</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mês / Ano</th>
+                <th>Imóvel</th>
+                <th>Inquilino</th>
+                <th>Vencimento</th>
+                <th>Valor Total</th>
+                <th>Status</th>
+                <th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="openBillsTableBody">
+              <!-- Preenchido via app.js -->
+            </tbody>
+          </table>
+        </div>
+        <div id="openBillsEmptyState" class="empty-state" style="display: none;">
+          <p>🎉 Nenhuma conta pendente ou atrasada em aberto!</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. CADASTRO DE IMÓVEIS -->
     <section id="panelProperties" class="section-panel">
       <div class="panel-header">
         <h2 class="panel-title">Imóveis & Inquilinos</h2>
@@ -239,18 +307,33 @@
             </div>
 
             <div class="form-group">
+              <label for="startMonth">Início da Locação (Mês / Ano) *</label>
+              <div class="inline-date-selects">
+                <select id="startMonth" class="form-control" required></select>
+                <select id="startYear" class="form-control" required></select>
+              </div>
+              <small class="form-hint">Usado para calcular contas em aberto (não aparece no recibo).</small>
+            </div>
+
+            <div class="form-group">
               <label for="rentAmount">Valor do Aluguel (R$) *</label>
               <input type="number" id="rentAmount" class="form-control" step="0.01" min="0" placeholder="0.00" required>
             </div>
 
             <div class="form-group">
-              <label for="condoAmount">Taxa de Condomínio (R$)</label>
-              <input type="number" id="condoAmount" class="form-control" step="0.01" min="0" placeholder="0.00">
+              <label for="waterAmount">Água (R$) <span style="font-weight: 400; color: var(--text-muted);">(opcional)</span></label>
+              <input type="number" id="waterAmount" class="form-control" step="0.01" min="0" placeholder="Deixe vazio se não cobrar">
             </div>
 
             <div class="form-group">
-              <label for="iptuAmount">IPTU / Outras taxas (R$)</label>
-              <input type="number" id="iptuAmount" class="form-control" step="0.01" min="0" placeholder="0.00">
+              <label for="internetAmount">Internet (R$) <span style="font-weight: 400; color: var(--text-muted);">(opcional)</span></label>
+              <input type="number" id="internetAmount" class="form-control" step="0.01" min="0" placeholder="Deixe vazio se não cobrar">
+            </div>
+
+            <div class="form-group full-width" style="margin-top: -0.6rem;">
+              <small class="form-hint">
+                💡 Deixe <strong>Água</strong> ou <strong>Internet</strong> vazios (ou 0) caso esse inquilino não pague por eles — assim não aparecerão no recibo dele.
+              </small>
             </div>
 
             <div class="form-group full-width">
