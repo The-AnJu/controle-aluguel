@@ -25,8 +25,10 @@ Desenvolvido para ser prático, 100% privado e funcionar sem precisar instalar n
   * Converte automaticamente o valor numérico para texto por extenso (ex: *R$ 1.600,00 -> um mil e seiscentos reais*).
   * Inclui localidade, data atual, linha de assinatura e discriminação dos valores cobrados (Aluguel, além de **Água** e/ou **Internet** apenas quando aplicável para aquele inquilino).
   * Botão para **Imprimir ou Salvar em PDF** com folha estilizada.
-* ⚙️ **Configuração do Locador:**
-  * Permite cadastrar nome, CPF, cidade, chave Pix e personalizar o texto padrão de cobrança.
+* ⚙️ **Configuração do Locador e Contratos:**
+  * Permite cadastrar nome, CPF, cidade, chave Pix, ajustar valores de Água/Internet por mês (ou aplicar reajuste para os próximos meses) e encerrar/pausar um contrato quando o inquilino sair, preservando todo o histórico anterior.
+* 📴 **Funciona Offline (PWA):**
+  * Depois de abrir o link do GitHub Pages uma vez e instalar na tela inicial, funciona normalmente mesmo sem internet.
 * 💾 **Backup & Restauração:**
   * Baixe uma cópia dos dados com um clique (`.json`) para segurança ou para transferir para outro aparelho.
 
@@ -38,10 +40,14 @@ Para que ele possa acessar pelo celular de qualquer lugar como um aplicativo:
 
 1. Acesse o [GitHub](https://github.com) e crie um novo repositório (ex: `controle-aluguel`). Deixe-o como **Public** (Público).
 2. Clique em **"Upload an existing file"** (ou envie os arquivos via terminal/Git).
-3. Arraste os arquivos da pasta:
+3. Arraste todos os arquivos da pasta `controle-aluguel`:
    * `index.html`
    * `style.css`
    * `app.js`
+   * `manifest.json`
+   * `sw.js`
+   * `icon-192.png`
+   * `icon-512.png`
    * `README.md`
 4. Clique em **"Commit changes"**.
 5. No repositório, vá em **Settings** (Configurações) > **Pages** (no menu lateral esquerdo).

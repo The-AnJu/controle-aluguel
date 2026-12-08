@@ -7,7 +7,11 @@
   <meta name="theme-color" content="#2563eb">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Aluguéis">
   <meta name="description" content="Sistema de gestão de aluguel, geração de recibos em PDF e cobrança via WhatsApp.">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -18,6 +22,7 @@
       <div class="brand">
         <div class="brand-icon">🏠</div>
         <span>Gestor de Aluguéis</span>
+        <span id="offlineStatusPill" class="offline-pill" style="display: none;">Offline</span>
       </div>
 
       <nav class="nav-tabs">
@@ -388,6 +393,89 @@
         <button type="button" class="btn btn-secondary" onclick="closeModal('receiptModal')">Fechar</button>
         <button type="button" class="btn btn-primary" onclick="printReceipt()">🖨️ Imprimir / Salvar em PDF</button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AJUSTAR VALORES DO MÊS (ÁGUA / INTERNET / REAJUSTE) -->
+  <div class="modal-backdrop" id="monthValuesModal">
+    <div class="modal-content" style="max-width: 540px;">
+      <div class="modal-header">
+        <h3>Ajustar Valores do Mês</h3>
+        <button class="modal-close" onclick="closeModal('monthValuesModal')">&times;</button>
+      </div>
+      <form id="monthValuesForm">
+        <div class="modal-body">
+          <input type="hidden" id="mvPropId">
+          <input type="hidden" id="mvYear">
+          <input type="hidden" id="mvMonth">
+
+          <p id="mvSubtitle" style="font-weight: 700; color: var(--text-main); margin-bottom: 1rem;"></p>
+
+          <div class="form-grid">
+            <div class="form-group full-width">
+              <label for="mvRentAmount">Aluguel (R$) *</label>
+              <input type="number" id="mvRentAmount" class="form-control" step="0.01" min="0" required>
+            </div>
+
+            <div class="form-group">
+              <label for="mvWaterAmount">Água (R$) <span style="font-weight: 400; color: var(--text-muted);">(opcional)</span></label>
+              <input type="number" id="mvWaterAmount" class="form-control" step="0.01" min="0" placeholder="0.00">
+            </div>
+
+            <div class="form-group">
+              <label for="mvInternetAmount">Internet (R$) <span style="font-weight: 400; color: var(--text-muted);">(opcional)</span></label>
+              <input type="number" id="mvInternetAmount" class="form-control" step="0.01" min="0" placeholder="0.00">
+            </div>
+
+            <div class="form-group full-width">
+              <label class="checkbox-row">
+                <input type="checkbox" id="mvApplyToFuture">
+                <span>
+                  <strong>Aplicar também nos próximos meses (reajuste)</strong><br>
+                  <small class="form-hint">Se desmarcado, altera somente este mês (ideal para conta de água variável). Meses anteriores não são alterados.</small>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('monthValuesModal')">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Salvar Valores</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ENCERRAR / PAUSAR CONTRATO -->
+  <div class="modal-backdrop" id="pauseContractModal">
+    <div class="modal-content" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3>Encerrar / Pausar Contrato</h3>
+        <button class="modal-close" onclick="closeModal('pauseContractModal')">&times;</button>
+      </div>
+      <form id="pauseContractForm">
+        <div class="modal-body">
+          <input type="hidden" id="pcPropId">
+
+          <p id="pcSubtitle" style="font-weight: 700; color: var(--text-main); margin-bottom: 0.75rem;"></p>
+
+          <div class="form-group" style="margin-bottom: 1rem;">
+            <label for="pcStopMonth">Parar cobranças a partir de (Mês / Ano) *</label>
+            <div class="inline-date-selects">
+              <select id="pcStopMonth" class="form-control" required></select>
+              <select id="pcStopYear" class="form-control" required></select>
+            </div>
+          </div>
+
+          <p class="form-hint" style="line-height: 1.5;">
+            💡 O mês escolhido <strong>não será mais cobrado</strong> (nem os seguintes). Meses anteriores continuam salvos no histórico e em <em>Contas em Aberto</em> caso tenha ficado algo sem pagar.
+          </p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('pauseContractModal')">Cancelar</button>
+          <button type="submit" class="btn btn-danger">Confirmar Encerramento</button>
+        </div>
+      </form>
     </div>
   </div>
 

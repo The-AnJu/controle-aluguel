@@ -423,6 +423,46 @@ table.data-table tr:hover {
   color: #b91c1c;
 }
 
+.badge-paused {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid var(--border);
+}
+
+.offline-pill {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0.25rem 0.6rem;
+  border-radius: 9999px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  padding: 0.85rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  margin-top: 0.2rem;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.sub-meta {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 0.15rem;
+}
+
 /* Action Button Group */
 .action-group {
   display: flex;
@@ -758,7 +798,7 @@ textarea.form-control {
     color: #000000 !important;
   }
 
-  header, main, #propertyModal, #billingModal,
+  header, main, #propertyModal, #billingModal, #monthValuesModal, #pauseContractModal,
   .modal-header, .modal-footer, #toast, .action-group, .btn {
     display: none !important;
   }

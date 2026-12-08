@@ -1,13 +1,14 @@
 /**
  * CONTROLE DE ALUGUEL INTELIGENTE
- * Sistema de gestão de aluguéis, cobranças e recibos
+ * Sistema de gestão de aluguéis, cobranças e recibos (com suporte Offline PWA)
  */
 
 // Chaves do LocalStorage
 const STORAGE_KEYS = {
   LANDLORD: 'aluguel_landlord_profile',
   PROPERTIES: 'aluguel_properties',
-  PAYMENTS: 'aluguel_payments'
+  PAYMENTS: 'aluguel_payments',
+  OVERRIDES: 'aluguel_monthly_overrides'
 };
 
 const MONTH_NAMES = [
@@ -21,6 +22,7 @@ let currentMonth = new Date().getMonth() + 1; // 1-12
 let openBillsFilter = 'all'; // 'all' | 'late' | 'pending'
 let properties = [];
 let payments = {};
+let monthlyOverrides = {};
 let landlord = {};
 
 // Inicialização
@@ -29,14 +31,34 @@ document.addEventListener('DOMContentLoaded', () => {
   setupEventListeners();
   populateMonthSelector();
   populateStartMonthYearSelectors();
+  populateStopMonthYearSelectors();
   renderAllViews();
   renderLandlordForm();
+  registerPWA();
+  updateOnlineStatus();
 });
 
 function renderAllViews() {
   renderDashboard();
   renderOpenBills();
   renderProperties();
+}
+
+// Registrar Service Worker (PWA Offline) e monitorar conexão
+function registerPWA() {
+  if ('serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      // Silencia erros caso o ambiente bloqueie service worker
+    });
+  }
+  window.addEventListener('online', updateOnlineStatus);
+  window.addEventListener('offline', updateOnlineStatus);
+}
+
+function updateOnlineStatus() {
+  const pill = document.getElementById('offlineStatusPill');
+  if (!pill) return;
+  pill.style.display = navigator.onLine ? 'none' : 'inline-block';
 }
 
 // Carregar dados do LocalStorage
@@ -49,7 +71,7 @@ function loadData() {
     pixType: 'Chave Aleatória',
     pixKey: '',
     city: 'São Paulo - SP',
-    customMessage: 'Olá {inquilino}! Passando para lembrar do aluguel de {mes_ano} referente ao imóvel {imovel}. Valor: {valor}. Vencimento: {vencimento}. Chave Pix: {chave_pix} ({titular}). Muito obrigado!'
+    customMessage: 'Olá {inquilino}! Passando para lembrar do aluguel de {mes_ano} referente ao imóvel {imovel}. Valor: {valor}. Vencimento: dia {vencimento}. Chave Pix: {chave_pix} ({titular}). Muito obrigado!'
   };
 
   const savedProps = localStorage.getItem(STORAGE_KEYS.PROPERTIES);
@@ -58,29 +80,34 @@ function loadData() {
   const savedPayments = localStorage.getItem(STORAGE_KEYS.PAYMENTS);
   payments = savedPayments ? JSON.parse(savedPayments) : {};
 
+  const savedOverrides = localStorage.getItem(STORAGE_KEYS.OVERRIDES);
+  monthlyOverrides = savedOverrides ? JSON.parse(savedOverrides) : {};
+
   // Se não houver imóveis cadastrados, carrega exemplo para facilitar
   if (properties.length === 0) {
     loadSampleData();
     return;
   }
 
-  // Garante compatibilidade com imóveis salvos antes da adição de início da locação
+  // Garante compatibilidade com imóveis salvos antes das novas propriedades
   const now = new Date();
   let migrated = false;
   properties = properties.map(prop => {
-    if (!prop.startYear || !prop.startMonth) {
-      const inferred = inferStartDateFromPayments(prop.id) || {
+    const updated = { ...prop };
+    if (!updated.startYear || !updated.startMonth) {
+      const inferred = inferStartDateFromPayments(updated.id) || {
         year: now.getFullYear(),
         month: now.getMonth() + 1
       };
+      updated.startYear = inferred.year;
+      updated.startMonth = inferred.month;
       migrated = true;
-      return {
-        ...prop,
-        startYear: inferred.year,
-        startMonth: inferred.month
-      };
     }
-    return prop;
+    if (!updated.status) {
+      updated.status = 'active';
+      migrated = true;
+    }
+    return updated;
   });
 
   if (migrated) {
@@ -110,6 +137,7 @@ function saveData() {
   localStorage.setItem(STORAGE_KEYS.LANDLORD, JSON.stringify(landlord));
   localStorage.setItem(STORAGE_KEYS.PROPERTIES, JSON.stringify(properties));
   localStorage.setItem(STORAGE_KEYS.PAYMENTS, JSON.stringify(payments));
+  localStorage.setItem(STORAGE_KEYS.OVERRIDES, JSON.stringify(monthlyOverrides));
 }
 
 // Carregar Dados de Exemplo
@@ -130,6 +158,7 @@ function loadSampleData() {
       dueDay: 10,
       startMonth: prevMonthDate.getMonth() + 1,
       startYear: prevMonthDate.getFullYear(),
+      status: 'active',
       notes: 'Contrato com caução'
     },
     {
@@ -144,6 +173,7 @@ function loadSampleData() {
       dueDay: 15,
       startMonth: now.getMonth() + 1,
       startYear: now.getFullYear(),
+      status: 'active',
       notes: 'Somente aluguel'
     }
   ];
@@ -153,6 +183,61 @@ function loadSampleData() {
 // Índice numérico linear para comparar mês/ano com segurança
 function getMonthIndex(year, month) {
   return (Number(year) * 12) + (Number(month) - 1);
+}
+
+// Verifica se o contrato está ativo no mês/ano informado
+function isPropertyActiveInMonth(prop, year, month) {
+  const targetIdx = getMonthIndex(year, month);
+  const startIdx = getMonthIndex(prop.startYear || year, prop.startMonth || month);
+  if (targetIdx < startIdx) return false;
+
+  if (prop.status === 'paused' && prop.stopYear && prop.stopMonth) {
+    const stopIdx = getMonthIndex(prop.stopYear, prop.stopMonth);
+    if (targetIdx >= stopIdx) return false;
+  }
+
+  return true;
+}
+
+// Retorna os valores exatos do mês (respeitando ajuste pontual do mês e snapshot de pagamento)
+function getBillAmounts(prop, year, month) {
+  const key = `${prop.id}_${year}_${month}`;
+  const override = monthlyOverrides[key];
+  const paymentRecord = payments[key];
+
+  const rent = override && override.rentAmount !== undefined
+    ? Number(override.rentAmount) || 0
+    : (paymentRecord && paymentRecord.rentAmount !== undefined
+      ? Number(paymentRecord.rentAmount) || 0
+      : Number(prop.rentAmount) || 0);
+
+  const water = override && override.waterAmount !== undefined
+    ? Number(override.waterAmount) || 0
+    : (paymentRecord && paymentRecord.waterAmount !== undefined
+      ? Number(paymentRecord.waterAmount) || 0
+      : Number(prop.waterAmount) || 0);
+
+  const internet = override && override.internetAmount !== undefined
+    ? Number(override.internetAmount) || 0
+    : (paymentRecord && paymentRecord.internetAmount !== undefined
+      ? Number(paymentRecord.internetAmount) || 0
+      : Number(prop.internetAmount) || 0);
+
+  return {
+    rentAmount: rent,
+    waterAmount: water,
+    internetAmount: internet,
+    totalAmount: rent + water + internet,
+    hasOverride: Boolean(override)
+  };
+}
+
+function formatBillBreakdownHint(amounts) {
+  const parts = [];
+  if (amounts.waterAmount > 0) parts.push(`Água ${formatCurrency(amounts.waterAmount)}`);
+  if (amounts.internetAmount > 0) parts.push(`Net ${formatCurrency(amounts.internetAmount)}`);
+  if (amounts.hasOverride && parts.length === 0) parts.push('Ajustado no mês');
+  return parts.join(' • ');
 }
 
 // Retorna a data exata de vencimento no mês (ajustando dias como 31 em fevereiro)
@@ -195,12 +280,7 @@ function getStatusBadgeHtml(billInfo) {
   return '<span class="badge badge-pending">Pendente</span>';
 }
 
-// Calcula o total mensal (Aluguel + Água opcional + Internet opcional)
-function calculateTotalAmount(prop) {
-  return (Number(prop.rentAmount) || 0) + (Number(prop.waterAmount) || 0) + (Number(prop.internetAmount) || 0);
-}
-
-// Monta resumo textual das taxas opcionais (Água / Internet) para exibição na tabela
+// Monta resumo textual das taxas opcionais (Água / Internet) para exibição na tabela de imóveis
 function formatOptionalCharges(prop) {
   const parts = [];
   const waterVal = Number(prop.waterAmount) || 0;
@@ -245,27 +325,34 @@ function populateMonthSelector() {
   });
 }
 
-// Configurar Seletores de Início da Locação no Modal de Imóvel
-function populateStartMonthYearSelectors(selectedYear = null) {
-  const startMonthSelect = document.getElementById('startMonth');
-  const startYearSelect = document.getElementById('startYear');
-  if (!startMonthSelect || !startYearSelect) return;
+function populateMonthYearPair(monthElId, yearElId, minOffset, maxOffset, ensureYear = null) {
+  const monthSelect = document.getElementById(monthElId);
+  const yearSelect = document.getElementById(yearElId);
+  if (!monthSelect || !yearSelect) return;
 
-  startMonthSelect.innerHTML = MONTH_NAMES.map((m, idx) =>
+  monthSelect.innerHTML = MONTH_NAMES.map((m, idx) =>
     `<option value="${idx + 1}">${m}</option>`
   ).join('');
 
   const currentYearNow = new Date().getFullYear();
-  let minYear = currentYearNow - 5;
-  let maxYear = currentYearNow + 2;
-  if (selectedYear && selectedYear < minYear) minYear = selectedYear;
-  if (selectedYear && selectedYear > maxYear) maxYear = selectedYear;
+  let minYear = currentYearNow - minOffset;
+  let maxYear = currentYearNow + maxOffset;
+  if (ensureYear && ensureYear < minYear) minYear = ensureYear;
+  if (ensureYear && ensureYear > maxYear) maxYear = ensureYear;
 
   let yearsHtml = '';
   for (let y = minYear; y <= maxYear; y++) {
     yearsHtml += `<option value="${y}">${y}</option>`;
   }
-  startYearSelect.innerHTML = yearsHtml;
+  yearSelect.innerHTML = yearsHtml;
+}
+
+function populateStartMonthYearSelectors(selectedYear = null) {
+  populateMonthYearPair('startMonth', 'startYear', 5, 2, selectedYear);
+}
+
+function populateStopMonthYearSelectors(selectedYear = null) {
+  populateMonthYearPair('pcStopMonth', 'pcStopYear', 2, 2, selectedYear);
 }
 
 // Alternar abas programaticamente
@@ -309,6 +396,18 @@ function setupEventListeners() {
   if (propertyForm) {
     propertyForm.addEventListener('submit', handleSaveProperty);
   }
+
+  // Modal Ajustar Valores do Mês
+  const monthValuesForm = document.getElementById('monthValuesForm');
+  if (monthValuesForm) {
+    monthValuesForm.addEventListener('submit', handleSaveMonthValues);
+  }
+
+  // Modal Encerrar/Pausar Contrato
+  const pauseContractForm = document.getElementById('pauseContractForm');
+  if (pauseContractForm) {
+    pauseContractForm.addEventListener('submit', handlePauseContract);
+  }
 }
 
 // Renderizar Estatísticas e Tabela do Mês (exclusivo do mês selecionado)
@@ -317,11 +416,7 @@ function renderDashboard() {
   const emptyState = document.getElementById('dashboardEmptyState');
   if (!tableBody) return;
 
-  const selectedIdx = getMonthIndex(currentYear, currentMonth);
-  const activeProperties = properties.filter(prop => {
-    const propStartIdx = getMonthIndex(prop.startYear || currentYear, prop.startMonth || currentMonth);
-    return propStartIdx <= selectedIdx;
-  });
+  const activeProperties = properties.filter(prop => isPropertyActiveInMonth(prop, currentYear, currentMonth));
 
   let totalExpected = 0;
   let totalReceived = 0;
@@ -338,7 +433,8 @@ function renderDashboard() {
   emptyState.style.display = 'none';
 
   const rows = activeProperties.map(prop => {
-    const totalAmount = calculateTotalAmount(prop);
+    const amounts = getBillAmounts(prop, currentYear, currentMonth);
+    const totalAmount = amounts.totalAmount;
     totalExpected += totalAmount;
 
     const billInfo = getBillInfo(prop, currentYear, currentMonth);
@@ -353,6 +449,7 @@ function renderDashboard() {
     }
 
     const dueDateStr = formatDateShort(billInfo.dueDate);
+    const breakdownHint = formatBillBreakdownHint(amounts);
 
     return `
       <tr>
@@ -365,7 +462,10 @@ function renderDashboard() {
           <div style="font-size: 0.8rem; color: var(--text-muted);">${prop.tenantPhone ? formatPhone(prop.tenantPhone) : 'Sem telefone'}</div>
         </td>
         <td><strong>${dueDateStr}</strong></td>
-        <td><strong>${formatCurrency(totalAmount)}</strong></td>
+        <td>
+          <strong>${formatCurrency(totalAmount)}</strong>
+          ${breakdownHint ? `<div class="sub-meta">${breakdownHint}</div>` : ''}
+        </td>
         <td>${getStatusBadgeHtml(billInfo)}</td>
         <td>
           <div class="action-group">
@@ -373,6 +473,9 @@ function renderDashboard() {
               ? `<button class="btn btn-secondary btn-sm" onclick="togglePaymentStatus('${prop.id}', false, ${currentYear}, ${currentMonth})" title="Desfazer pagamento">↩ Desfazer</button>`
               : `<button class="btn btn-success btn-sm" onclick="togglePaymentStatus('${prop.id}', true, ${currentYear}, ${currentMonth})" title="Marcar como pago">✓ Pagar</button>`
             }
+            <button class="btn btn-secondary btn-sm" onclick="openMonthValuesModal('${prop.id}', ${currentYear}, ${currentMonth})" title="Alterar Água/Internet/Aluguel neste mês">
+              ✏️ Valores
+            </button>
             <button class="btn btn-whatsapp btn-sm" onclick="openBillingModal('${prop.id}', ${currentYear}, ${currentMonth})" title="Gerar cobrança WhatsApp">
               💬 Cobrar
             </button>
@@ -407,19 +510,20 @@ function getAllOpenBills() {
     const startIdx = getMonthIndex(prop.startYear || now.getFullYear(), prop.startMonth || (now.getMonth() + 1));
     if (startIdx > currentMonthIdx) return;
 
-    const totalAmount = calculateTotalAmount(prop);
-
     for (let idx = startIdx; idx <= currentMonthIdx; idx++) {
       const year = Math.floor(idx / 12);
       const month = (idx % 12) + 1;
-      const billInfo = getBillInfo(prop, year, month);
+      if (!isPropertyActiveInMonth(prop, year, month)) continue;
 
+      const billInfo = getBillInfo(prop, year, month);
       if (billInfo.status !== 'paid') {
+        const amounts = getBillAmounts(prop, year, month);
         openItems.push({
           prop,
           year,
           month,
-          amount: totalAmount,
+          amounts,
+          amount: amounts.totalAmount,
           ...billInfo
         });
       }
@@ -507,9 +611,10 @@ function renderOpenBills() {
   emptyState.style.display = 'none';
 
   tableBody.innerHTML = filteredItems.map(item => {
-    const { prop, year, month, amount } = item;
+    const { prop, year, month, amount, amounts } = item;
     const mesAno = `${getMonthName(month)}/${year}`;
     const dueDateStr = formatDateShort(item.dueDate);
+    const breakdownHint = formatBillBreakdownHint(amounts);
 
     return `
       <tr>
@@ -522,11 +627,15 @@ function renderOpenBills() {
           <div style="font-size: 0.8rem; color: var(--text-muted);">${prop.tenantPhone ? formatPhone(prop.tenantPhone) : 'Sem telefone'}</div>
         </td>
         <td><strong>${dueDateStr}</strong></td>
-        <td><strong>${formatCurrency(amount)}</strong></td>
+        <td>
+          <strong>${formatCurrency(amount)}</strong>
+          ${breakdownHint ? `<div class="sub-meta">${breakdownHint}</div>` : ''}
+        </td>
         <td>${getStatusBadgeHtml(item)}</td>
         <td>
           <div class="action-group">
             <button class="btn btn-success btn-sm" onclick="togglePaymentStatus('${prop.id}', true, ${year}, ${month})" title="Marcar este mês como pago">✓ Pagar</button>
+            <button class="btn btn-secondary btn-sm" onclick="openMonthValuesModal('${prop.id}', ${year}, ${month})" title="Ajustar Água/Internet deste mês">✏️ Valores</button>
             <button class="btn btn-whatsapp btn-sm" onclick="openBillingModal('${prop.id}', ${year}, ${month})" title="Gerar cobrança deste mês">💬 Cobrar</button>
             <button class="btn btn-primary btn-sm" onclick="openReceiptModal('${prop.id}', ${year}, ${month})" title="Gerar recibo deste mês">🧾 Recibo</button>
           </div>
@@ -536,13 +645,19 @@ function renderOpenBills() {
   }).join('');
 }
 
-// Alternar status de pagamento para um mês/ano específico
+// Alternar status de pagamento para um mês/ano específico (gravando os valores pagos)
 function togglePaymentStatus(propId, markAsPaid, targetYear = currentYear, targetMonth = currentMonth) {
   const paymentKey = `${propId}_${targetYear}_${targetMonth}`;
-  if (markAsPaid) {
+  const prop = properties.find(p => p.id === propId);
+
+  if (markAsPaid && prop) {
+    const amounts = getBillAmounts(prop, targetYear, targetMonth);
     payments[paymentKey] = {
       status: 'paid',
-      paidDate: new Date().toISOString()
+      paidDate: new Date().toISOString(),
+      rentAmount: amounts.rentAmount,
+      waterAmount: amounts.waterAmount,
+      internetAmount: amounts.internetAmount
     };
     showToast(`Pagamento de ${getMonthName(targetMonth)}/${targetYear} registrado!`);
   } else {
@@ -552,6 +667,134 @@ function togglePaymentStatus(propId, markAsPaid, targetYear = currentYear, targe
   saveData();
   renderDashboard();
   renderOpenBills();
+}
+
+// MODAL: AJUSTAR VALORES DE UM MÊS ESPECÍFICO
+function openMonthValuesModal(propId, targetYear, targetMonth) {
+  const prop = properties.find(p => p.id === propId);
+  if (!prop) return;
+
+  const amounts = getBillAmounts(prop, targetYear, targetMonth);
+  document.getElementById('mvPropId').value = propId;
+  document.getElementById('mvYear').value = targetYear;
+  document.getElementById('mvMonth').value = targetMonth;
+  document.getElementById('mvSubtitle').textContent = `${prop.propertyName} — ${getMonthName(targetMonth)}/${targetYear}`;
+  document.getElementById('mvRentAmount').value = amounts.rentAmount;
+  document.getElementById('mvWaterAmount').value = amounts.waterAmount > 0 ? amounts.waterAmount : '';
+  document.getElementById('mvInternetAmount').value = amounts.internetAmount > 0 ? amounts.internetAmount : '';
+  document.getElementById('mvApplyToFuture').checked = false;
+
+  document.getElementById('monthValuesModal').classList.add('open');
+}
+
+function handleSaveMonthValues(e) {
+  e.preventDefault();
+  const propId = document.getElementById('mvPropId').value;
+  const targetYear = parseInt(document.getElementById('mvYear').value, 10);
+  const targetMonth = parseInt(document.getElementById('mvMonth').value, 10);
+  const prop = properties.find(p => p.id === propId);
+  if (!prop) return;
+
+  const newRent = parseFloat(document.getElementById('mvRentAmount').value) || 0;
+  const newWater = parseFloat(document.getElementById('mvWaterAmount').value) || 0;
+  const newInternet = parseFloat(document.getElementById('mvInternetAmount').value) || 0;
+  const applyToFuture = document.getElementById('mvApplyToFuture').checked;
+
+  const key = `${propId}_${targetYear}_${targetMonth}`;
+  monthlyOverrides[key] = {
+    rentAmount: newRent,
+    waterAmount: newWater,
+    internetAmount: newInternet
+  };
+
+  if (payments[key] && payments[key].status === 'paid') {
+    payments[key] = {
+      ...payments[key],
+      rentAmount: newRent,
+      waterAmount: newWater,
+      internetAmount: newInternet
+    };
+  }
+
+  if (applyToFuture) {
+    // Preserva os meses anteriores sem ajuste para que reajustes não alterem faturas passadas
+    const startIdx = getMonthIndex(prop.startYear || targetYear, prop.startMonth || targetMonth);
+    const targetIdx = getMonthIndex(targetYear, targetMonth);
+
+    for (let idx = startIdx; idx < targetIdx; idx++) {
+      const y = Math.floor(idx / 12);
+      const m = (idx % 12) + 1;
+      const prevKey = `${propId}_${y}_${m}`;
+      if (!monthlyOverrides[prevKey] && !payments[prevKey]) {
+        monthlyOverrides[prevKey] = {
+          rentAmount: Number(prop.rentAmount) || 0,
+          waterAmount: Number(prop.waterAmount) || 0,
+          internetAmount: Number(prop.internetAmount) || 0
+        };
+      }
+    }
+
+    prop.rentAmount = newRent;
+    prop.waterAmount = newWater;
+    prop.internetAmount = newInternet;
+    showToast(`Valores atualizados para ${getMonthName(targetMonth)}/${targetYear} e próximos meses!`);
+  } else {
+    showToast(`Valores ajustados somente para ${getMonthName(targetMonth)}/${targetYear}!`);
+  }
+
+  saveData();
+  closeModal('monthValuesModal');
+  renderAllViews();
+}
+
+// MODAL: ENCERRAR / PAUSAR CONTRATO
+function openPauseContractModal(propId) {
+  const prop = properties.find(p => p.id === propId);
+  if (!prop) return;
+
+  const now = new Date();
+  const defaultYear = now.getFullYear();
+  const defaultMonth = now.getMonth() + 1;
+
+  populateStopMonthYearSelectors(defaultYear);
+  document.getElementById('pcPropId').value = propId;
+  document.getElementById('pcSubtitle').textContent = `${prop.propertyName} (${prop.tenantName})`;
+  document.getElementById('pcStopMonth').value = defaultMonth;
+  document.getElementById('pcStopYear').value = defaultYear;
+
+  document.getElementById('pauseContractModal').classList.add('open');
+}
+
+function handlePauseContract(e) {
+  e.preventDefault();
+  const propId = document.getElementById('pcPropId').value;
+  const stopMonth = parseInt(document.getElementById('pcStopMonth').value, 10);
+  const stopYear = parseInt(document.getElementById('pcStopYear').value, 10);
+
+  const prop = properties.find(p => p.id === propId);
+  if (!prop) return;
+
+  prop.status = 'paused';
+  prop.stopMonth = stopMonth;
+  prop.stopYear = stopYear;
+
+  saveData();
+  closeModal('pauseContractModal');
+  renderAllViews();
+  showToast(`Contrato pausado a partir de ${getMonthName(stopMonth)}/${stopYear}.`);
+}
+
+function reactivateContract(propId) {
+  const prop = properties.find(p => p.id === propId);
+  if (!prop) return;
+
+  prop.status = 'active';
+  delete prop.stopMonth;
+  delete prop.stopYear;
+
+  saveData();
+  renderAllViews();
+  showToast('Contrato reativado!');
 }
 
 // Renderizar Imóveis Cadastrados
@@ -575,7 +818,7 @@ function renderProperties() {
         <thead>
           <tr>
             <th>Imóvel</th>
-            <th>Inquilino / CPF</th>
+            <th>Inquilino / Status</th>
             <th>Início / Venc.</th>
             <th>Aluguel Base</th>
             <th>Água / Internet</th>
@@ -585,12 +828,21 @@ function renderProperties() {
         <tbody>
           ${properties.map(p => {
             const startLabel = `${getMonthName(p.startMonth || 1).slice(0, 3)}/${p.startYear || currentYear}`;
+            const isPaused = p.status === 'paused' && p.stopYear && p.stopMonth;
+            const stopLabel = isPaused
+              ? `${getMonthName(p.stopMonth).slice(0, 3)}/${p.stopYear}`
+              : '';
+            const statusHtml = isPaused
+              ? `<span class="badge badge-paused">Encerrado (${stopLabel})</span>`
+              : '<span class="badge badge-paid">Ativo</span>';
+
             return `
             <tr>
               <td><strong>${escapeHtml(p.propertyName)}</strong></td>
               <td>
                 <div>${escapeHtml(p.tenantName)}</div>
-                <div style="font-size: 0.8rem; color: var(--text-muted);">${escapeHtml(p.tenantCpf || 'Sem CPF')}</div>
+                <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.25rem;">${escapeHtml(p.tenantCpf || 'Sem CPF')}</div>
+                ${statusHtml}
               </td>
               <td>
                 <div>Dia ${p.dueDay}</div>
@@ -601,6 +853,10 @@ function renderProperties() {
               <td>
                 <div class="action-group">
                   <button class="btn btn-secondary btn-sm" onclick="editProperty('${p.id}')">✏️ Editar</button>
+                  ${isPaused
+                    ? `<button class="btn btn-success btn-sm" onclick="reactivateContract('${p.id}')">▶️ Reativar</button>`
+                    : `<button class="btn btn-secondary btn-sm" onclick="openPauseContractModal('${p.id}')">⏸️ Encerrar</button>`
+                  }
                   <button class="btn btn-danger btn-sm" onclick="deleteProperty('${p.id}')">🗑️ Excluir</button>
                 </div>
               </td>
@@ -657,6 +913,8 @@ function openPropertyModal(id = null) {
 function handleSaveProperty(e) {
   e.preventDefault();
   const id = document.getElementById('propertyId').value;
+  const existing = id ? properties.find(p => p.id === id) : null;
+
   const propData = {
     id: id || 'prop-' + Date.now(),
     propertyName: document.getElementById('propName').value.trim(),
@@ -669,7 +927,10 @@ function handleSaveProperty(e) {
     rentAmount: parseFloat(document.getElementById('rentAmount').value) || 0,
     waterAmount: parseFloat(document.getElementById('waterAmount').value) || 0,
     internetAmount: parseFloat(document.getElementById('internetAmount').value) || 0,
-    notes: document.getElementById('propNotes').value.trim()
+    notes: document.getElementById('propNotes').value.trim(),
+    status: existing ? (existing.status || 'active') : 'active',
+    stopMonth: existing ? existing.stopMonth : undefined,
+    stopYear: existing ? existing.stopYear : undefined
   };
 
   if (id) {
@@ -691,7 +952,7 @@ function editProperty(id) {
 }
 
 function deleteProperty(id) {
-  if (confirm('Tem certeza que deseja excluir este imóvel? Todos os registros serão mantidos no histórico.')) {
+  if (confirm('Tem certeza que deseja excluir este imóvel? Se preferir apenas encerrar um contrato mantendo o histórico, use o botão "Encerrar".')) {
     properties = properties.filter(p => p.id !== id);
     saveData();
     renderAllViews();
@@ -718,18 +979,18 @@ function openBillingModal(propId, targetYear = currentYear, targetMonth = curren
   if (!prop) return;
   activeBillingProp = prop;
 
-  const totalAmount = calculateTotalAmount(prop);
+  const amounts = getBillAmounts(prop, targetYear, targetMonth);
   const monthName = getMonthName(targetMonth);
   const mesAno = `${monthName}/${targetYear}`;
   const dueDate = getDueDateForMonth(prop, targetYear, targetMonth);
   const dataVencimento = formatDateShort(dueDate);
 
-  let msg = landlord.customMessage || 'Olá {inquilino}! Passando para lembrar do aluguel de {mes_ano} referente ao imóvel {imovel}. Valor: {valor}. Vencimento: {vencimento}. Chave Pix: {chave_pix} ({titular}).';
+  let msg = landlord.customMessage || 'Olá {inquilino}! Passando para lembrar do aluguel de {mes_ano} referente ao imóvel {imovel}. Valor: {valor}. Vencimento: dia {vencimento}. Chave Pix: {chave_pix} ({titular}).';
 
   msg = msg.replace(/{inquilino}/g, prop.tenantName)
            .replace(/{mes_ano}/g, mesAno)
            .replace(/{imovel}/g, prop.propertyName)
-           .replace(/{valor}/g, formatCurrency(totalAmount))
+           .replace(/{valor}/g, formatCurrency(amounts.totalAmount))
            .replace(/{vencimento}/g, dataVencimento)
            .replace(/{chave_pix}/g, landlord.pixKey ? `${landlord.pixKey} (${landlord.pixType})` : 'A combinar')
            .replace(/{titular}/g, landlord.name || '');
@@ -768,9 +1029,10 @@ function openReceiptModal(propId, targetYear = currentYear, targetMonth = curren
   const prop = properties.find(p => p.id === propId);
   if (!prop) return;
 
-  const waterVal = Number(prop.waterAmount) || 0;
-  const internetVal = Number(prop.internetAmount) || 0;
-  const totalAmount = calculateTotalAmount(prop);
+  const amounts = getBillAmounts(prop, targetYear, targetMonth);
+  const waterVal = amounts.waterAmount;
+  const internetVal = amounts.internetAmount;
+  const totalAmount = amounts.totalAmount;
   const monthName = getMonthName(targetMonth);
   const extenso = valorPorExtenso(totalAmount);
   const dueDate = getDueDateForMonth(prop, targetYear, targetMonth);
@@ -810,7 +1072,7 @@ function openReceiptModal(propId, targetYear = currentYear, targetMonth = curren
     <table class="receipt-details-table">
       <tr>
         <td>Aluguel Base</td>
-        <td>${formatCurrency(prop.rentAmount)}</td>
+        <td>${formatCurrency(amounts.rentAmount)}</td>
       </tr>
       ${waterVal > 0 ? `
         <tr>
@@ -866,11 +1128,12 @@ function closeModal(modalId) {
 // Backup & Restauração
 function exportBackup() {
   const backupData = {
-    version: '1.1',
+    version: '1.2',
     date: new Date().toISOString(),
     landlord,
     properties,
-    payments
+    payments,
+    monthlyOverrides
   };
 
   const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupData, null, 2));
@@ -897,10 +1160,12 @@ function importBackup(event) {
         properties = data.properties.map(p => ({
           ...p,
           startMonth: p.startMonth || (now.getMonth() + 1),
-          startYear: p.startYear || now.getFullYear()
+          startYear: p.startYear || now.getFullYear(),
+          status: p.status || 'active'
         }));
         if (data.landlord) landlord = data.landlord;
         if (data.payments) payments = data.payments;
+        if (data.monthlyOverrides) monthlyOverrides = data.monthlyOverrides;
 
         saveData();
         renderAllViews();
