@@ -44,6 +44,7 @@ Para que ele possa acessar pelo celular de qualquer lugar como um aplicativo:
    * `index.html`
    * `style.css`
    * `app.js`
+   * `firebase-config.js`
    * `manifest.json`
    * `sw.js`
    * `icon-192.png`

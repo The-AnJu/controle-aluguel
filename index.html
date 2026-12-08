@@ -22,6 +22,7 @@
       <div class="brand">
         <div class="brand-icon">🏠</div>
         <span>Gestor de Aluguéis</span>
+        <span id="syncStatusPill" class="sync-pill" style="display: none;">☁️ Sincronizado</span>
         <span id="offlineStatusPill" class="offline-pill" style="display: none;">Offline</span>
       </div>
 
@@ -247,16 +248,31 @@
       </div>
     </section>
 
-    <!-- 4. BACKUP & SEGURANÇA -->
+    <!-- 5. BACKUP & SEGURANÇA -->
     <section id="panelBackup" class="section-panel">
       <div class="panel-header">
-        <h2 class="panel-title">Backup e Segurança dos Dados</h2>
+        <h2 class="panel-title">Backup, Nuvem e Segurança</h2>
       </div>
+
+      <div id="cloudAccountCard" class="cloud-account-box" style="display: none;">
+        <div>
+          <div style="font-weight: 700; color: var(--text-main);">☁️ Sincronização na Nuvem Ativa</div>
+          <div class="sub-meta">Conectado como: <strong id="cloudUserEmail"></strong> (celular e computador sincronizados)</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="logoutCloud()">Sair da Conta</button>
+      </div>
+
+      <div id="localModeNotice" class="cloud-account-box" style="display: none;">
+        <div>
+          <div style="font-weight: 700; color: var(--text-main);">💾 Modo Local (sem nuvem configurada)</div>
+          <div class="sub-meta">Os dados estão salvos apenas neste aparelho. Para sincronizar celular e computador, preencha o arquivo <code>firebase-config.js</code>.</div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-body">
           <p style="color: var(--text-muted); font-size: 0.95rem; line-height: 1.6; margin-bottom: 1.5rem;">
-            Os dados dos seus imóveis, aluguéis e recibos ficam gravados com segurança apenas no seu navegador. 
-            Você pode baixar uma cópia de segurança a qualquer momento para guardar no seu computador ou transferir para outro celular.
+            Você pode baixar uma cópia de segurança em arquivo a qualquer momento para guardar no seu computador ou restaurar quando precisar.
           </p>
 
           <div style="display: flex; flex-wrap: wrap; gap: 1rem;">
@@ -479,9 +495,59 @@
     </div>
   </div>
 
+  <!-- TELA DE LOGIN / CONTA NA NUVEM (FIREBASE) -->
+  <div class="auth-overlay" id="authOverlay" style="display: none;">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="brand-icon">🏠</div>
+        <h1>Gestor de Aluguéis</h1>
+        <p>Entre com a mesma conta no celular e no computador para manter tudo sincronizado.</p>
+      </div>
+
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab-btn active" id="authTabLogin" onclick="setAuthMode('login')">Entrar</button>
+        <button type="button" class="auth-tab-btn" id="authTabRegister" onclick="setAuthMode('register')">Criar Conta</button>
+      </div>
+
+      <div class="auth-error" id="authErrorMsg"></div>
+
+      <form id="authForm">
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="authEmail">E-mail</label>
+          <input type="email" id="authEmail" class="form-control" placeholder="seuemail@exemplo.com" required>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="authPassword">Senha</label>
+          <input type="password" id="authPassword" class="form-control" placeholder="Mínimo 6 caracteres" minlength="6" required>
+        </div>
+
+        <div class="form-group" id="authConfirmGroup" style="margin-bottom: 1rem; display: none;">
+          <label for="authPasswordConfirm">Confirmar Senha</label>
+          <input type="password" id="authPasswordConfirm" class="form-control" placeholder="Digite a senha novamente" minlength="6">
+        </div>
+
+        <button type="submit" class="btn btn-primary" id="authSubmitBtn" style="width: 100%; padding: 0.75rem; font-size: 1rem;">
+          Entrar
+        </button>
+      </form>
+
+      <div style="margin-top: 1rem; text-align: center;">
+        <button type="button" class="auth-link-btn" id="authForgotBtn" onclick="sendPasswordReset()">
+          Esqueci minha senha
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Box -->
   <div id="toast">Notificação</div>
 
+  <!-- Firebase Compat SDK (v10.14.1) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="firebase-config.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,14 +1,15 @@
 /**
  * CONTROLE DE ALUGUEL INTELIGENTE
- * Sistema de gestão de aluguéis, cobranças e recibos (com suporte Offline PWA)
+ * Sistema de gestão de aluguéis, cobranças e recibos (Offline PWA + Sincronização Firebase)
  */
 
-// Chaves do LocalStorage
+// Chaves do LocalStorage (usadas no Modo Local e migração inicial)
 const STORAGE_KEYS = {
   LANDLORD: 'aluguel_landlord_profile',
   PROPERTIES: 'aluguel_properties',
   PAYMENTS: 'aluguel_payments',
-  OVERRIDES: 'aluguel_monthly_overrides'
+  OVERRIDES: 'aluguel_monthly_overrides',
+  SEEDED: 'aluguel_seeded'
 };
 
 const MONTH_NAMES = [
@@ -23,48 +24,18 @@ let openBillsFilter = 'all'; // 'all' | 'late' | 'pending'
 let properties = [];
 let payments = {};
 let monthlyOverrides = {};
-let landlord = {};
+let landlord = getDefaultLandlord();
 
-// Inicialização
-document.addEventListener('DOMContentLoaded', () => {
-  loadData();
-  setupEventListeners();
-  populateMonthSelector();
-  populateStartMonthYearSelectors();
-  populateStopMonthYearSelectors();
-  renderAllViews();
-  renderLandlordForm();
-  registerPWA();
-  updateOnlineStatus();
-});
+// Estado de Autenticação / Nuvem (Firebase)
+let cloudMode = false;
+let fbAuth = null;
+let fbDb = null;
+let currentUser = null;
+let authMode = 'login'; // 'login' | 'register'
+let cloudUnsubs = [];
 
-function renderAllViews() {
-  renderDashboard();
-  renderOpenBills();
-  renderProperties();
-}
-
-// Registrar Service Worker (PWA Offline) e monitorar conexão
-function registerPWA() {
-  if ('serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Silencia erros caso o ambiente bloqueie service worker
-    });
-  }
-  window.addEventListener('online', updateOnlineStatus);
-  window.addEventListener('offline', updateOnlineStatus);
-}
-
-function updateOnlineStatus() {
-  const pill = document.getElementById('offlineStatusPill');
-  if (!pill) return;
-  pill.style.display = navigator.onLine ? 'none' : 'inline-block';
-}
-
-// Carregar dados do LocalStorage
-function loadData() {
-  const savedLandlord = localStorage.getItem(STORAGE_KEYS.LANDLORD);
-  landlord = savedLandlord ? JSON.parse(savedLandlord) : {
+function getDefaultLandlord() {
+  return {
     name: 'Nome do Locador',
     cpf: '',
     phone: '',
@@ -73,6 +44,427 @@ function loadData() {
     city: 'São Paulo - SP',
     customMessage: 'Olá {inquilino}! Passando para lembrar do aluguel de {mes_ano} referente ao imóvel {imovel}. Valor: {valor}. Vencimento: dia {vencimento}. Chave Pix: {chave_pix} ({titular}). Muito obrigado!'
   };
+}
+
+// Inicialização
+document.addEventListener('DOMContentLoaded', () => {
+  setupEventListeners();
+  populateMonthSelector();
+  populateStartMonthYearSelectors();
+  populateStopMonthYearSelectors();
+  registerPWA();
+  initAppMode();
+});
+
+function initAppMode() {
+  cloudMode = isFirebaseConfigured();
+
+  if (cloudMode) {
+    initFirebaseMode();
+  } else {
+    document.getElementById('localModeNotice').style.display = 'flex';
+    document.getElementById('cloudAccountCard').style.display = 'none';
+    loadLocalData();
+    renderAllViews();
+    renderLandlordForm();
+    updateOnlineStatus();
+  }
+}
+
+function isFirebaseConfigured() {
+  const cfg = window.FIREBASE_CONFIG;
+  return Boolean(
+    typeof firebase !== 'undefined' &&
+    cfg &&
+    cfg.apiKey &&
+    !String(cfg.apiKey).startsWith('COLE_AQUI') &&
+    cfg.projectId
+  );
+}
+
+// ==================== MODO NUVEM (FIREBASE AUTH + FIRESTORE) ====================
+
+function initFirebaseMode() {
+  try {
+    if (!firebase.apps.length) {
+      firebase.initializeApp(window.FIREBASE_CONFIG);
+    }
+    fbAuth = firebase.auth();
+    fbDb = firebase.firestore();
+
+    fbDb.enablePersistence({ synchronizeTabs: true }).catch(() => {
+      // Ignora caso aba anônima ou múltiplas abas sem suporte bloqueiem persistência
+    });
+
+    fbAuth.onAuthStateChanged((user) => {
+      currentUser = user;
+      updateOnlineStatus();
+
+      if (user) {
+        document.getElementById('authOverlay').style.display = 'none';
+        document.getElementById('cloudAccountCard').style.display = 'flex';
+        document.getElementById('localModeNotice').style.display = 'none';
+        document.getElementById('cloudUserEmail').textContent = user.email || '';
+        startCloudSync(user);
+      } else {
+        stopCloudSync();
+        resetInMemoryState();
+        renderAllViews();
+        renderLandlordForm();
+        document.getElementById('cloudAccountCard').style.display = 'none';
+        document.getElementById('authOverlay').style.display = 'flex';
+      }
+    });
+  } catch (err) {
+    cloudMode = false;
+    document.getElementById('localModeNotice').style.display = 'flex';
+    loadLocalData();
+    renderAllViews();
+    renderLandlordForm();
+    updateOnlineStatus();
+  }
+}
+
+function resetInMemoryState() {
+  properties = [];
+  payments = {};
+  monthlyOverrides = {};
+  landlord = getDefaultLandlord();
+}
+
+function stopCloudSync() {
+  cloudUnsubs.forEach(unsub => {
+    try { unsub(); } catch (_) {}
+  });
+  cloudUnsubs = [];
+}
+
+function getUserRootRef() {
+  if (!fbDb || !currentUser) return null;
+  return fbDb.collection('users').doc(currentUser.uid);
+}
+
+function startCloudSync(user) {
+  stopCloudSync();
+  const userRef = fbDb.collection('users').doc(user.uid);
+
+  const loaded = { meta: false, landlord: false, properties: false, payments: false, overrides: false };
+  let metaSeeded = false;
+  let landlordExists = false;
+  let initialSeedChecked = false;
+
+  const checkInitialSeed = () => {
+    if (initialSeedChecked) return;
+    if (!loaded.meta || !loaded.landlord || !loaded.properties || !loaded.payments || !loaded.overrides) {
+      return;
+    }
+    initialSeedChecked = true;
+
+    if (!metaSeeded && properties.length === 0) {
+      // Se o usuário já tinha dados salvos localmente antes de ativar a nuvem, migra para a conta
+      const localPropsRaw = localStorage.getItem(STORAGE_KEYS.PROPERTIES);
+      const localProps = localPropsRaw ? JSON.parse(localPropsRaw) : [];
+
+      if (localProps.length > 0) {
+        migrateLocalDataToCloud(userRef, landlordExists);
+      } else {
+        seedSampleDataToCloud(userRef);
+      }
+    }
+  };
+
+  cloudUnsubs.push(
+    userRef.collection('appData').doc('meta').onSnapshot((doc) => {
+      metaSeeded = doc.exists && Boolean(doc.data()?.seeded);
+      loaded.meta = true;
+      checkInitialSeed();
+    })
+  );
+
+  cloudUnsubs.push(
+    userRef.collection('appData').doc('landlord').onSnapshot((doc) => {
+      landlordExists = doc.exists;
+      if (doc.exists) {
+        landlord = { ...getDefaultLandlord(), ...doc.data() };
+      } else {
+        landlord = getDefaultLandlord();
+      }
+      loaded.landlord = true;
+      const activeInForm = document.activeElement && document.activeElement.closest('#landlordProfileForm');
+      if (!activeInForm) {
+        renderLandlordForm();
+      }
+      checkInitialSeed();
+    })
+  );
+
+  cloudUnsubs.push(
+    userRef.collection('properties').onSnapshot((snapshot) => {
+      properties = snapshot.docs.map(doc => normalizeProperty({ ...doc.data(), id: doc.id }));
+      properties.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      loaded.properties = true;
+      renderAllViews();
+      checkInitialSeed();
+    })
+  );
+
+  cloudUnsubs.push(
+    userRef.collection('payments').onSnapshot((snapshot) => {
+      const nextPayments = {};
+      snapshot.docs.forEach(doc => {
+        nextPayments[doc.id] = doc.data();
+      });
+      payments = nextPayments;
+      loaded.payments = true;
+      renderDashboard();
+      renderOpenBills();
+      checkInitialSeed();
+    })
+  );
+
+  cloudUnsubs.push(
+    userRef.collection('overrides').onSnapshot((snapshot) => {
+      const nextOverrides = {};
+      snapshot.docs.forEach(doc => {
+        nextOverrides[doc.id] = doc.data();
+      });
+      monthlyOverrides = nextOverrides;
+      loaded.overrides = true;
+      renderDashboard();
+      renderOpenBills();
+      checkInitialSeed();
+    })
+  );
+}
+
+async function migrateLocalDataToCloud(userRef, landlordExists) {
+  try {
+    const localLandlordRaw = localStorage.getItem(STORAGE_KEYS.LANDLORD);
+    const localPropsRaw = localStorage.getItem(STORAGE_KEYS.PROPERTIES);
+    const localPaymentsRaw = localStorage.getItem(STORAGE_KEYS.PAYMENTS);
+    const localOverridesRaw = localStorage.getItem(STORAGE_KEYS.OVERRIDES);
+
+    const parsedLandlord = localLandlordRaw ? { ...getDefaultLandlord(), ...JSON.parse(localLandlordRaw) } : getDefaultLandlord();
+    const parsedProps = (localPropsRaw ? JSON.parse(localPropsRaw) : []).map(normalizeProperty);
+    const parsedPayments = localPaymentsRaw ? JSON.parse(localPaymentsRaw) : {};
+    const parsedOverrides = localOverridesRaw ? JSON.parse(localOverridesRaw) : {};
+
+    const ops = [];
+    if (!landlordExists) {
+      ops.push({ ref: userRef.collection('appData').doc('landlord'), data: parsedLandlord });
+    }
+    parsedProps.forEach(p => {
+      ops.push({ ref: userRef.collection('properties').doc(p.id), data: cleanUndefined(p) });
+    });
+    Object.entries(parsedPayments).forEach(([k, v]) => {
+      ops.push({ ref: userRef.collection('payments').doc(k), data: cleanUndefined(v) });
+    });
+    Object.entries(parsedOverrides).forEach(([k, v]) => {
+      ops.push({ ref: userRef.collection('overrides').doc(k), data: cleanUndefined(v) });
+    });
+    ops.push({ ref: userRef.collection('appData').doc('meta'), data: { seeded: true } });
+
+    await commitBatchOps(ops);
+    showToast('Dados locais sincronizados com sua conta na nuvem!');
+  } catch (err) {
+    showToast('Erro ao migrar dados locais para a nuvem.');
+  }
+}
+
+async function seedSampleDataToCloud(userRef) {
+  const sampleProps = buildSampleProperties();
+  const ops = [
+    { ref: userRef.collection('appData').doc('landlord'), data: getDefaultLandlord() },
+    { ref: userRef.collection('appData').doc('meta'), data: { seeded: true } },
+    ...sampleProps.map(p => ({ ref: userRef.collection('properties').doc(p.id), data: cleanUndefined(p) }))
+  ];
+  await commitBatchOps(ops);
+}
+
+async function commitBatchOps(ops) {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch = fbDb.batch();
+    ops.slice(i, i + CHUNK_SIZE).forEach(op => {
+      if (op.delete) batch.delete(op.ref);
+      else batch.set(op.ref, op.data);
+    });
+    await batch.commit();
+  }
+}
+
+// Tela de Login / Cadastro / Recuperar Senha
+function setAuthMode(mode) {
+  authMode = mode;
+  document.getElementById('authTabLogin').classList.toggle('active', mode === 'login');
+  document.getElementById('authTabRegister').classList.toggle('active', mode === 'register');
+  document.getElementById('authConfirmGroup').style.display = mode === 'register' ? 'flex' : 'none';
+  document.getElementById('authSubmitBtn').textContent = mode === 'register' ? 'Criar Conta' : 'Entrar';
+  document.getElementById('authForgotBtn').style.display = mode === 'login' ? 'inline-block' : 'none';
+  hideAuthError();
+}
+
+function showAuthError(msg) {
+  const box = document.getElementById('authErrorMsg');
+  box.textContent = msg;
+  box.style.display = 'block';
+}
+
+function hideAuthError() {
+  const box = document.getElementById('authErrorMsg');
+  if (box) box.style.display = 'none';
+}
+
+function translateAuthError(err) {
+  const code = err && err.code ? err.code : '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'E-mail ou senha incorretos.';
+    case 'auth/email-already-in-use':
+      return 'Este e-mail já está cadastrado. Tente entrar na aba "Entrar".';
+    case 'auth/weak-password':
+      return 'A senha deve ter pelo menos 6 caracteres.';
+    case 'auth/invalid-email':
+      return 'Digite um e-mail válido.';
+    case 'auth/network-request-failed':
+      return 'Sem conexão no momento. Conecte-se à internet para fazer o primeiro login.';
+    case 'auth/too-many-requests':
+      return 'Muitas tentativas seguidas. Aguarde alguns instantes.';
+    default:
+      return 'Não foi possível autenticar. Confira seus dados e tente novamente.';
+  }
+}
+
+async function handleAuthSubmit(e) {
+  e.preventDefault();
+  if (!fbAuth) return;
+  hideAuthError();
+
+  const email = document.getElementById('authEmail').value.trim();
+  const password = document.getElementById('authPassword').value;
+  const confirm = document.getElementById('authPasswordConfirm').value;
+
+  if (authMode === 'register' && password !== confirm) {
+    showAuthError('As duas senhas precisam ser iguais.');
+    return;
+  }
+
+  const btn = document.getElementById('authSubmitBtn');
+  btn.disabled = true;
+
+  try {
+    if (authMode === 'register') {
+      await fbAuth.createUserWithEmailAndPassword(email, password);
+    } else {
+      await fbAuth.signInWithEmailAndPassword(email, password);
+    }
+  } catch (err) {
+    showAuthError(translateAuthError(err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function sendPasswordReset() {
+  if (!fbAuth) return;
+  hideAuthError();
+  const email = document.getElementById('authEmail').value.trim();
+  if (!email) {
+    showAuthError('Digite seu e-mail acima primeiro para receber o link de redefinição.');
+    return;
+  }
+  try {
+    await fbAuth.sendPasswordResetEmail(email);
+    showToast('Link de redefinição enviado para o seu e-mail!');
+  } catch (err) {
+    showAuthError(translateAuthError(err));
+  }
+}
+
+function logoutCloud() {
+  if (fbAuth && confirm('Deseja sair da sua conta?')) {
+    fbAuth.signOut();
+  }
+}
+
+// ==================== CAMADA DE PERSISTÊNCIA (NUVEM OU LOCAL) ====================
+
+function cleanUndefined(obj) {
+  const result = {};
+  Object.keys(obj).forEach(k => {
+    if (obj[k] !== undefined) result[k] = obj[k];
+  });
+  return result;
+}
+
+function normalizeProperty(prop) {
+  const now = new Date();
+  return {
+    ...prop,
+    startYear: prop.startYear || now.getFullYear(),
+    startMonth: prop.startMonth || (now.getMonth() + 1),
+    status: prop.status || 'active'
+  };
+}
+
+function persistLandlord() {
+  const userRef = getUserRootRef();
+  if (cloudMode && userRef) {
+    userRef.collection('appData').doc('landlord').set(cleanUndefined(landlord));
+  } else {
+    saveLocalData();
+  }
+}
+
+function persistProperty(propData) {
+  const userRef = getUserRootRef();
+  if (cloudMode && userRef) {
+    userRef.collection('properties').doc(propData.id).set(cleanUndefined(propData));
+  } else {
+    saveLocalData();
+  }
+}
+
+function persistDeleteProperty(propId) {
+  const userRef = getUserRootRef();
+  if (cloudMode && userRef) {
+    userRef.collection('properties').doc(propId).delete();
+  } else {
+    saveLocalData();
+  }
+}
+
+function persistPayment(paymentKey, recordOrNull) {
+  const userRef = getUserRootRef();
+  if (cloudMode && userRef) {
+    const docRef = userRef.collection('payments').doc(paymentKey);
+    if (recordOrNull) docRef.set(cleanUndefined(recordOrNull));
+    else docRef.delete();
+  } else {
+    saveLocalData();
+  }
+}
+
+function persistOverridesBatch(keysToSave) {
+  const userRef = getUserRootRef();
+  if (cloudMode && userRef) {
+    const ops = keysToSave.map(k => ({
+      ref: userRef.collection('overrides').doc(k),
+      data: cleanUndefined(monthlyOverrides[k])
+    }));
+    commitBatchOps(ops);
+  } else {
+    saveLocalData();
+  }
+}
+
+// ==================== MODO LOCAL (LOCALSTORAGE) ====================
+
+function loadLocalData() {
+  const savedLandlord = localStorage.getItem(STORAGE_KEYS.LANDLORD);
+  landlord = savedLandlord ? { ...getDefaultLandlord(), ...JSON.parse(savedLandlord) } : getDefaultLandlord();
 
   const savedProps = localStorage.getItem(STORAGE_KEYS.PROPERTIES);
   properties = savedProps ? JSON.parse(savedProps) : [];
@@ -83,15 +475,17 @@ function loadData() {
   const savedOverrides = localStorage.getItem(STORAGE_KEYS.OVERRIDES);
   monthlyOverrides = savedOverrides ? JSON.parse(savedOverrides) : {};
 
-  // Se não houver imóveis cadastrados, carrega exemplo para facilitar
-  if (properties.length === 0) {
-    loadSampleData();
+  const alreadySeeded = localStorage.getItem(STORAGE_KEYS.SEEDED) === 'true';
+
+  if (properties.length === 0 && !alreadySeeded) {
+    properties = buildSampleProperties();
+    localStorage.setItem(STORAGE_KEYS.SEEDED, 'true');
+    saveLocalData();
     return;
   }
 
-  // Garante compatibilidade com imóveis salvos antes das novas propriedades
-  const now = new Date();
   let migrated = false;
+  const now = new Date();
   properties = properties.map(prop => {
     const updated = { ...prop };
     if (!updated.startYear || !updated.startMonth) {
@@ -110,8 +504,11 @@ function loadData() {
     return updated;
   });
 
+  if (!alreadySeeded) {
+    localStorage.setItem(STORAGE_KEYS.SEEDED, 'true');
+  }
   if (migrated) {
-    saveData();
+    saveLocalData();
   }
 }
 
@@ -132,24 +529,23 @@ function inferStartDateFromPayments(propId) {
   return earliest ? { year: earliest.year, month: earliest.month } : null;
 }
 
-// Salvar no LocalStorage
-function saveData() {
+function saveLocalData() {
   localStorage.setItem(STORAGE_KEYS.LANDLORD, JSON.stringify(landlord));
   localStorage.setItem(STORAGE_KEYS.PROPERTIES, JSON.stringify(properties));
   localStorage.setItem(STORAGE_KEYS.PAYMENTS, JSON.stringify(payments));
   localStorage.setItem(STORAGE_KEYS.OVERRIDES, JSON.stringify(monthlyOverrides));
+  localStorage.setItem(STORAGE_KEYS.SEEDED, 'true');
 }
 
-// Carregar Dados de Exemplo
-function loadSampleData() {
+function buildSampleProperties() {
   const now = new Date();
   const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
 
-  properties = [
+  return [
     {
       id: 'prop-1',
       propertyName: 'Apartamento 302 - Centro',
-      tenantName: 'Carlos Eduardo Silva',
+      tenantName: 'TESTADOR 1',
       tenantPhone: '11987654321',
       tenantCpf: '123.456.789-00',
       rentAmount: 1600.00,
@@ -164,7 +560,7 @@ function loadSampleData() {
     {
       id: 'prop-2',
       propertyName: 'Casa 02 - Jardim das Flores',
-      tenantName: 'Mariana Souza Lima',
+      tenantName: 'TESTADOR 2',
       tenantPhone: '11977778888',
       tenantCpf: '987.654.321-11',
       rentAmount: 1350.00,
@@ -177,15 +573,43 @@ function loadSampleData() {
       notes: 'Somente aluguel'
     }
   ];
-  saveData();
 }
 
-// Índice numérico linear para comparar mês/ano com segurança
+// ==================== PWA OFFLINE & STATUS DE CONEXÃO ====================
+
+function registerPWA() {
+  if ('serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+  window.addEventListener('online', updateOnlineStatus);
+  window.addEventListener('offline', updateOnlineStatus);
+}
+
+function updateOnlineStatus() {
+  const offlinePill = document.getElementById('offlineStatusPill');
+  const syncPill = document.getElementById('syncStatusPill');
+  const online = navigator.onLine;
+
+  if (offlinePill) {
+    offlinePill.style.display = online ? 'none' : 'inline-block';
+  }
+  if (syncPill) {
+    syncPill.style.display = (online && cloudMode && currentUser) ? 'inline-block' : 'none';
+  }
+}
+
+// ==================== REGRAS DE NEGÓCIO & DATAS ====================
+
+function renderAllViews() {
+  renderDashboard();
+  renderOpenBills();
+  renderProperties();
+}
+
 function getMonthIndex(year, month) {
   return (Number(year) * 12) + (Number(month) - 1);
 }
 
-// Verifica se o contrato está ativo no mês/ano informado
 function isPropertyActiveInMonth(prop, year, month) {
   const targetIdx = getMonthIndex(year, month);
   const startIdx = getMonthIndex(prop.startYear || year, prop.startMonth || month);
@@ -199,7 +623,6 @@ function isPropertyActiveInMonth(prop, year, month) {
   return true;
 }
 
-// Retorna os valores exatos do mês (respeitando ajuste pontual do mês e snapshot de pagamento)
 function getBillAmounts(prop, year, month) {
   const key = `${prop.id}_${year}_${month}`;
   const override = monthlyOverrides[key];
@@ -240,14 +663,12 @@ function formatBillBreakdownHint(amounts) {
   return parts.join(' • ');
 }
 
-// Retorna a data exata de vencimento no mês (ajustando dias como 31 em fevereiro)
 function getDueDateForMonth(prop, year, month) {
   const lastDayOfMonth = new Date(year, month, 0).getDate();
   const clampedDueDay = Math.min(Math.max(1, parseInt(prop.dueDay, 10) || 1), lastDayOfMonth);
   return new Date(year, month - 1, clampedDueDay);
 }
 
-// Calcula automaticamente o status com base na data de hoje
 function getBillInfo(prop, year, month) {
   const paymentKey = `${prop.id}_${year}_${month}`;
   const paymentRecord = payments[paymentKey];
@@ -280,7 +701,6 @@ function getStatusBadgeHtml(billInfo) {
   return '<span class="badge badge-pending">Pendente</span>';
 }
 
-// Monta resumo textual das taxas opcionais (Água / Internet) para exibição na tabela de imóveis
 function formatOptionalCharges(prop) {
   const parts = [];
   const waterVal = Number(prop.waterAmount) || 0;
@@ -295,7 +715,8 @@ function formatOptionalCharges(prop) {
   return parts.join('<br>');
 }
 
-// Configurar Seletor de Meses do Painel (automático de 2 em 2 anos)
+// ==================== SELETORES E EVENTOS ====================
+
 function populateMonthSelector() {
   const monthSelect = document.getElementById('selectedMonth');
   const yearSelect = document.getElementById('selectedYear');
@@ -355,7 +776,6 @@ function populateStopMonthYearSelectors(selectedYear = null) {
   populateMonthYearPair('pcStopMonth', 'pcStopYear', 2, 2, selectedYear);
 }
 
-// Alternar abas programaticamente
 function switchTab(targetId) {
   document.querySelectorAll('.nav-tab-btn').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-target') === targetId);
@@ -365,7 +785,6 @@ function switchTab(targetId) {
   });
 }
 
-// Navegação de Abas e Formulários
 function setupEventListeners() {
   document.querySelectorAll('.nav-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -373,7 +792,11 @@ function setupEventListeners() {
     });
   });
 
-  // Salvar perfil do Locador
+  const authForm = document.getElementById('authForm');
+  if (authForm) {
+    authForm.addEventListener('submit', handleAuthSubmit);
+  }
+
   const landlordForm = document.getElementById('landlordProfileForm');
   if (landlordForm) {
     landlordForm.addEventListener('submit', (e) => {
@@ -385,32 +808,30 @@ function setupEventListeners() {
       landlord.pixKey = document.getElementById('landlordPixKey').value.trim();
       landlord.city = document.getElementById('landlordCity').value.trim();
       landlord.customMessage = document.getElementById('landlordCustomMsg').value.trim();
-      
-      saveData();
+
+      persistLandlord();
       showToast('Perfil do locador atualizado com sucesso!');
     });
   }
 
-  // Modal Novo/Editar Imóvel
   const propertyForm = document.getElementById('propertyForm');
   if (propertyForm) {
     propertyForm.addEventListener('submit', handleSaveProperty);
   }
 
-  // Modal Ajustar Valores do Mês
   const monthValuesForm = document.getElementById('monthValuesForm');
   if (monthValuesForm) {
     monthValuesForm.addEventListener('submit', handleSaveMonthValues);
   }
 
-  // Modal Encerrar/Pausar Contrato
   const pauseContractForm = document.getElementById('pauseContractForm');
   if (pauseContractForm) {
     pauseContractForm.addEventListener('submit', handlePauseContract);
   }
 }
 
-// Renderizar Estatísticas e Tabela do Mês (exclusivo do mês selecionado)
+// ==================== PAINEL MENSAL ====================
+
 function renderDashboard() {
   const tableBody = document.getElementById('monthlyRentsTableBody');
   const emptyState = document.getElementById('dashboardEmptyState');
@@ -492,7 +913,6 @@ function renderDashboard() {
   updateStats(totalExpected, totalReceived, totalPending, totalLate);
 }
 
-// Atualizar Cards de Estatísticas do Painel Mensal
 function updateStats(expected, received, pending, late) {
   document.getElementById('statTotalExpected').textContent = formatCurrency(expected);
   document.getElementById('statTotalReceived').textContent = formatCurrency(received);
@@ -500,7 +920,8 @@ function updateStats(expected, received, pending, late) {
   document.getElementById('statTotalLate').textContent = formatCurrency(late);
 }
 
-// Coleta todas as contas pendentes e atrasadas desde o início de cada locação até o mês atual
+// ==================== CONTAS EM ABERTO ====================
+
 function getAllOpenBills() {
   const now = new Date();
   const currentMonthIdx = getMonthIndex(now.getFullYear(), now.getMonth() + 1);
@@ -530,7 +951,6 @@ function getAllOpenBills() {
     }
   });
 
-  // Ordena pelas mais antigas primeiro (atrasadas no topo)
   openItems.sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime());
   return openItems;
 }
@@ -543,18 +963,15 @@ function setOpenBillsFilter(filter) {
   renderOpenBills();
 }
 
-// Renderizar Aba "Contas em Aberto" e atualizar alertas/badges
 function renderOpenBills() {
   const allOpen = getAllOpenBills();
   const lateItems = allOpen.filter(item => item.status === 'late');
   const pendingItems = allOpen.filter(item => item.status === 'pending');
 
-  // Atualiza contadores dos filtros
   document.getElementById('countOpenAll').textContent = allOpen.length;
   document.getElementById('countOpenLate').textContent = lateItems.length;
   document.getElementById('countOpenPending').textContent = pendingItems.length;
 
-  // Atualiza cards de resumo de Contas em Aberto
   const totalOpen = allOpen.reduce((sum, item) => sum + item.amount, 0);
   const totalLate = lateItems.reduce((sum, item) => sum + item.amount, 0);
   const totalPending = pendingItems.reduce((sum, item) => sum + item.amount, 0);
@@ -563,7 +980,6 @@ function renderOpenBills() {
   document.getElementById('statOpenLate').textContent = formatCurrency(totalLate);
   document.getElementById('statOpenPending').textContent = formatCurrency(totalPending);
 
-  // Atualiza badge no botão de navegação
   const navBadge = document.getElementById('openBillsNavBadge');
   if (navBadge) {
     if (allOpen.length > 0) {
@@ -575,7 +991,6 @@ function renderOpenBills() {
     }
   }
 
-  // Atualiza banner de aviso discreto no Painel se houver atrasos em OUTROS meses
   const alertBanner = document.getElementById('overdueAlertBanner');
   if (alertBanner) {
     const otherMonthsLate = lateItems.filter(item => item.year !== currentYear || item.month !== currentMonth);
@@ -593,7 +1008,6 @@ function renderOpenBills() {
     }
   }
 
-  // Filtra itens conforme o botão selecionado
   let filteredItems = allOpen;
   if (openBillsFilter === 'late') filteredItems = lateItems;
   else if (openBillsFilter === 'pending') filteredItems = pendingItems;
@@ -645,31 +1059,33 @@ function renderOpenBills() {
   }).join('');
 }
 
-// Alternar status de pagamento para um mês/ano específico (gravando os valores pagos)
+// ==================== PAGAMENTOS & AJUSTES MENSAIS ====================
+
 function togglePaymentStatus(propId, markAsPaid, targetYear = currentYear, targetMonth = currentMonth) {
   const paymentKey = `${propId}_${targetYear}_${targetMonth}`;
   const prop = properties.find(p => p.id === propId);
 
   if (markAsPaid && prop) {
     const amounts = getBillAmounts(prop, targetYear, targetMonth);
-    payments[paymentKey] = {
+    const record = {
       status: 'paid',
       paidDate: new Date().toISOString(),
       rentAmount: amounts.rentAmount,
       waterAmount: amounts.waterAmount,
       internetAmount: amounts.internetAmount
     };
+    payments[paymentKey] = record;
+    persistPayment(paymentKey, record);
     showToast(`Pagamento de ${getMonthName(targetMonth)}/${targetYear} registrado!`);
   } else {
     delete payments[paymentKey];
+    persistPayment(paymentKey, null);
     showToast(`Pagamento de ${getMonthName(targetMonth)}/${targetYear} desfeito.`);
   }
-  saveData();
   renderDashboard();
   renderOpenBills();
 }
 
-// MODAL: AJUSTAR VALORES DE UM MÊS ESPECÍFICO
 function openMonthValuesModal(propId, targetYear, targetMonth) {
   const prop = properties.find(p => p.id === propId);
   if (!prop) return;
@@ -706,6 +1122,7 @@ function handleSaveMonthValues(e) {
     waterAmount: newWater,
     internetAmount: newInternet
   };
+  const overrideKeysToPersist = [key];
 
   if (payments[key] && payments[key].status === 'paid') {
     payments[key] = {
@@ -714,10 +1131,10 @@ function handleSaveMonthValues(e) {
       waterAmount: newWater,
       internetAmount: newInternet
     };
+    persistPayment(key, payments[key]);
   }
 
   if (applyToFuture) {
-    // Preserva os meses anteriores sem ajuste para que reajustes não alterem faturas passadas
     const startIdx = getMonthIndex(prop.startYear || targetYear, prop.startMonth || targetMonth);
     const targetIdx = getMonthIndex(targetYear, targetMonth);
 
@@ -731,23 +1148,26 @@ function handleSaveMonthValues(e) {
           waterAmount: Number(prop.waterAmount) || 0,
           internetAmount: Number(prop.internetAmount) || 0
         };
+        overrideKeysToPersist.push(prevKey);
       }
     }
 
     prop.rentAmount = newRent;
     prop.waterAmount = newWater;
     prop.internetAmount = newInternet;
+    persistProperty(prop);
     showToast(`Valores atualizados para ${getMonthName(targetMonth)}/${targetYear} e próximos meses!`);
   } else {
     showToast(`Valores ajustados somente para ${getMonthName(targetMonth)}/${targetYear}!`);
   }
 
-  saveData();
+  persistOverridesBatch(overrideKeysToPersist);
   closeModal('monthValuesModal');
   renderAllViews();
 }
 
-// MODAL: ENCERRAR / PAUSAR CONTRATO
+// ==================== CONTRATOS & IMÓVEIS ====================
+
 function openPauseContractModal(propId) {
   const prop = properties.find(p => p.id === propId);
   if (!prop) return;
@@ -778,7 +1198,7 @@ function handlePauseContract(e) {
   prop.stopMonth = stopMonth;
   prop.stopYear = stopYear;
 
-  saveData();
+  persistProperty(prop);
   closeModal('pauseContractModal');
   renderAllViews();
   showToast(`Contrato pausado a partir de ${getMonthName(stopMonth)}/${stopYear}.`);
@@ -792,12 +1212,11 @@ function reactivateContract(propId) {
   delete prop.stopMonth;
   delete prop.stopYear;
 
-  saveData();
+  persistProperty(prop);
   renderAllViews();
   showToast('Contrato reativado!');
 }
 
-// Renderizar Imóveis Cadastrados
 function renderProperties() {
   const listContainer = document.getElementById('propertiesList');
   if (!listContainer) return;
@@ -868,7 +1287,6 @@ function renderProperties() {
   `;
 }
 
-// Modal de Propriedade
 function openPropertyModal(id = null) {
   const modal = document.getElementById('propertyModal');
   const title = document.getElementById('propertyModalTitle');
@@ -928,10 +1346,13 @@ function handleSaveProperty(e) {
     waterAmount: parseFloat(document.getElementById('waterAmount').value) || 0,
     internetAmount: parseFloat(document.getElementById('internetAmount').value) || 0,
     notes: document.getElementById('propNotes').value.trim(),
-    status: existing ? (existing.status || 'active') : 'active',
-    stopMonth: existing ? existing.stopMonth : undefined,
-    stopYear: existing ? existing.stopYear : undefined
+    status: existing ? (existing.status || 'active') : 'active'
   };
+
+  if (existing && existing.status === 'paused' && existing.stopMonth && existing.stopYear) {
+    propData.stopMonth = existing.stopMonth;
+    propData.stopYear = existing.stopYear;
+  }
 
   if (id) {
     const idx = properties.findIndex(p => p.id === id);
@@ -942,7 +1363,7 @@ function handleSaveProperty(e) {
     showToast('Imóvel cadastrado com sucesso!');
   }
 
-  saveData();
+  persistProperty(propData);
   closeModal('propertyModal');
   renderAllViews();
 }
@@ -954,13 +1375,12 @@ function editProperty(id) {
 function deleteProperty(id) {
   if (confirm('Tem certeza que deseja excluir este imóvel? Se preferir apenas encerrar um contrato mantendo o histórico, use o botão "Encerrar".')) {
     properties = properties.filter(p => p.id !== id);
-    saveData();
+    persistDeleteProperty(id);
     renderAllViews();
     showToast('Imóvel removido.');
   }
 }
 
-// Preencher formulário de configuração do locador
 function renderLandlordForm() {
   document.getElementById('landlordName').value = landlord.name || '';
   document.getElementById('landlordCpf').value = landlord.cpf || '';
@@ -971,7 +1391,8 @@ function renderLandlordForm() {
   document.getElementById('landlordCustomMsg').value = landlord.customMessage || '';
 }
 
-// MODAL DE COBRANÇA (WhatsApp)
+// ==================== COBRANÇA WHATSAPP & RECIBO PDF ====================
+
 let activeBillingProp = null;
 
 function openBillingModal(propId, targetYear = currentYear, targetMonth = currentMonth) {
@@ -1024,7 +1445,6 @@ function copyBillingMessage() {
   });
 }
 
-// MODAL DE RECIBO FORMAL EM PDF (somente informações essenciais do recibo)
 function openReceiptModal(propId, targetYear = currentYear, targetMonth = currentMonth) {
   const prop = properties.find(p => p.id === propId);
   if (!prop) return;
@@ -1120,15 +1540,15 @@ function printReceipt() {
   setTimeout(restoreTitle, 1000);
 }
 
-// Fechar Modais
 function closeModal(modalId) {
   document.getElementById(modalId).classList.remove('open');
 }
 
-// Backup & Restauração
+// ==================== BACKUP & RESTAURAÇÃO ====================
+
 function exportBackup() {
   const backupData = {
-    version: '1.2',
+    version: '1.3',
     date: new Date().toISOString(),
     landlord,
     properties,
@@ -1152,24 +1572,34 @@ function importBackup(event) {
   if (!file) return;
 
   const reader = new FileReader();
-  reader.onload = function(e) {
+  reader.onload = async function(e) {
     try {
       const data = JSON.parse(e.target.result);
       if (data.properties && Array.isArray(data.properties)) {
-        const now = new Date();
-        properties = data.properties.map(p => ({
-          ...p,
-          startMonth: p.startMonth || (now.getMonth() + 1),
-          startYear: p.startYear || now.getFullYear(),
-          status: p.status || 'active'
-        }));
-        if (data.landlord) landlord = data.landlord;
-        if (data.payments) payments = data.payments;
-        if (data.monthlyOverrides) monthlyOverrides = data.monthlyOverrides;
+        const restoredProps = data.properties.map(normalizeProperty);
+        const restoredLandlord = data.landlord ? { ...getDefaultLandlord(), ...data.landlord } : getDefaultLandlord();
+        const restoredPayments = data.payments || {};
+        const restoredOverrides = data.monthlyOverrides || {};
 
-        saveData();
-        renderAllViews();
-        renderLandlordForm();
+        const userRef = getUserRootRef();
+        if (cloudMode && userRef) {
+          const ops = [
+            { ref: userRef.collection('appData').doc('landlord'), data: cleanUndefined(restoredLandlord) },
+            { ref: userRef.collection('appData').doc('meta'), data: { seeded: true } },
+            ...restoredProps.map(p => ({ ref: userRef.collection('properties').doc(p.id), data: cleanUndefined(p) })),
+            ...Object.entries(restoredPayments).map(([k, v]) => ({ ref: userRef.collection('payments').doc(k), data: cleanUndefined(v) })),
+            ...Object.entries(restoredOverrides).map(([k, v]) => ({ ref: userRef.collection('overrides').doc(k), data: cleanUndefined(v) }))
+          ];
+          await commitBatchOps(ops);
+        } else {
+          properties = restoredProps;
+          landlord = restoredLandlord;
+          payments = restoredPayments;
+          monthlyOverrides = restoredOverrides;
+          saveLocalData();
+          renderAllViews();
+          renderLandlordForm();
+        }
         showToast('Backup restaurado com sucesso!');
       } else {
         alert('Arquivo de backup inválido.');
@@ -1181,7 +1611,8 @@ function importBackup(event) {
   reader.readAsText(file);
 }
 
-// Utilitários de Formatação
+// ==================== UTILITÁRIOS DE FORMATAÇÃO ====================
+
 function formatCurrency(val) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
