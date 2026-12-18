@@ -481,7 +481,17 @@ async function sendPasswordReset() {
     return;
   }
   try {
-    await fbAuth.sendPasswordResetEmail(email);
+    const isHttp = location.protocol === 'https:' || location.protocol === 'http:';
+    if (isHttp) {
+      const basePath = location.pathname.endsWith('/')
+        ? location.pathname
+        : location.pathname.replace(/[^/]*$/, '');
+      await fbAuth.sendPasswordResetEmail(email, {
+        url: `${window.location.origin}${basePath}`
+      });
+    } else {
+      await fbAuth.sendPasswordResetEmail(email);
+    }
     showToast('Link de redefinição enviado para o seu e-mail!');
   } catch (err) {
     showAuthError(translateAuthError(err));

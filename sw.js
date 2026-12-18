@@ -1,4 +1,4 @@
-const CACHE_NAME = 'controle-aluguel-v6';
+const CACHE_NAME = 'controle-aluguel-v7';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
