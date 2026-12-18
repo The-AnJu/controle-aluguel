@@ -57,17 +57,69 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function initAppMode() {
-  cloudMode = isFirebaseConfigured();
+  const configured = isFirebaseConfigured();
+  const preferLocal = localStorage.getItem('aluguel_prefer_local') === 'true';
+  cloudMode = configured && !preferLocal;
 
   if (cloudMode) {
     initFirebaseMode();
   } else {
-    document.getElementById('localModeNotice').style.display = 'flex';
-    document.getElementById('cloudAccountCard').style.display = 'none';
-    loadLocalData();
-    renderAllViews();
-    renderLandlordForm();
+    enterLocalModeUI(configured);
+  }
+}
+
+function enterLocalModeUI(firebaseAvailable = isFirebaseConfigured()) {
+  cloudMode = false;
+  currentUser = null;
+  stopCloudSync();
+  document.getElementById('authOverlay').style.display = 'none';
+  document.getElementById('cloudAccountCard').style.display = 'none';
+  document.getElementById('localModeNotice').style.display = 'flex';
+
+  const switchBtn = document.getElementById('btnSwitchToCloud');
+  const desc = document.getElementById('localModeDesc');
+  if (firebaseAvailable) {
+    if (switchBtn) switchBtn.style.display = 'inline-flex';
+    if (desc) desc.textContent = 'Os dados estão salvos apenas neste aparelho. Você pode entrar na nuvem quando quiser.';
+  } else {
+    if (switchBtn) switchBtn.style.display = 'none';
+    if (desc) desc.textContent = 'Os dados estão salvos apenas neste aparelho. Preencha firebase-config.js para ativar a nuvem.';
+  }
+
+  loadLocalData();
+  renderAllViews();
+  renderLandlordForm();
+  updateOnlineStatus();
+}
+
+function continueWithoutCloud() {
+  localStorage.setItem('aluguel_prefer_local', 'true');
+  enterLocalModeUI(isFirebaseConfigured());
+  showToast('Entrou no Modo Local (salvo apenas neste aparelho).');
+}
+
+let firebaseListenerAttached = false;
+
+function openCloudLogin() {
+  localStorage.removeItem('aluguel_prefer_local');
+  cloudMode = isFirebaseConfigured();
+  if (!cloudMode) {
+    showToast('Configure o arquivo firebase-config.js primeiro.');
+    return;
+  }
+
+  if (!firebaseListenerAttached) {
+    initFirebaseMode();
+  } else if (fbAuth && fbAuth.currentUser) {
+    currentUser = fbAuth.currentUser;
+    document.getElementById('authOverlay').style.display = 'none';
+    document.getElementById('cloudAccountCard').style.display = 'flex';
+    document.getElementById('localModeNotice').style.display = 'none';
+    document.getElementById('cloudUserEmail').textContent = currentUser.email || '';
     updateOnlineStatus();
+    startCloudSync(currentUser);
+  } else {
+    document.getElementById('authOverlay').style.display = 'flex';
   }
 }
 
@@ -96,25 +148,34 @@ function initFirebaseMode() {
       // Ignora caso aba anônima ou múltiplas abas sem suporte bloqueiem persistência
     });
 
-    fbAuth.onAuthStateChanged((user) => {
-      currentUser = user;
-      updateOnlineStatus();
+    if (!firebaseListenerAttached) {
+      firebaseListenerAttached = true;
 
-      if (user) {
-        document.getElementById('authOverlay').style.display = 'none';
-        document.getElementById('cloudAccountCard').style.display = 'flex';
-        document.getElementById('localModeNotice').style.display = 'none';
-        document.getElementById('cloudUserEmail').textContent = user.email || '';
-        startCloudSync(user);
-      } else {
-        stopCloudSync();
-        resetInMemoryState();
-        renderAllViews();
-        renderLandlordForm();
-        document.getElementById('cloudAccountCard').style.display = 'none';
-        document.getElementById('authOverlay').style.display = 'flex';
-      }
-    });
+      fbAuth.getRedirectResult().catch((err) => {
+        if (err) showAuthError(translateAuthError(err));
+      });
+
+      fbAuth.onAuthStateChanged((user) => {
+        if (!cloudMode) return;
+        currentUser = user;
+        updateOnlineStatus();
+
+        if (user) {
+          document.getElementById('authOverlay').style.display = 'none';
+          document.getElementById('cloudAccountCard').style.display = 'flex';
+          document.getElementById('localModeNotice').style.display = 'none';
+          document.getElementById('cloudUserEmail').textContent = user.email || '';
+          startCloudSync(user);
+        } else {
+          stopCloudSync();
+          resetInMemoryState();
+          renderAllViews();
+          renderLandlordForm();
+          document.getElementById('cloudAccountCard').style.display = 'none';
+          document.getElementById('authOverlay').style.display = 'flex';
+        }
+      });
+    }
   } catch (err) {
     cloudMode = false;
     document.getElementById('localModeNotice').style.display = 'flex';
@@ -317,6 +378,12 @@ function hideAuthError() {
 
 function translateAuthError(err) {
   const code = err && err.code ? err.code : '';
+  const msg = err && err.message ? err.message : '';
+
+  if (msg.includes('requests-from-referer') || msg.includes('API_KEY_HTTP_REFERRER_BLOCKED')) {
+    return 'A restrição de site da API Key no Google Cloud bloqueou este endereço. Libere https://the-anju.github.io/* (ou remova a restrição temporariamente).';
+  }
+
   switch (code) {
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
@@ -328,12 +395,50 @@ function translateAuthError(err) {
       return 'A senha deve ter pelo menos 6 caracteres.';
     case 'auth/invalid-email':
       return 'Digite um e-mail válido.';
+    case 'auth/operation-not-allowed':
+      return 'Este método de login (E-mail/Senha ou Google) ainda não foi ativado no Firebase (Authentication > Sign-in method).';
+    case 'auth/account-exists-with-different-credential':
+      return 'Já existe uma conta com este e-mail usando outro método de login.';
+    case 'auth/popup-blocked':
+      return 'O navegador bloqueou a janela de login do Google. Permita pop-ups e tente novamente.';
+    case 'auth/configuration-not-found':
+      return 'O Firebase Authentication ainda não foi ativado neste projeto (Authentication > Vamos começar).';
+    case 'auth/unauthorized-domain':
+      return 'Domínio não autorizado no Firebase (Authentication > Configurações > Domínios autorizados: adicione the-anju.github.io).';
     case 'auth/network-request-failed':
-      return 'Sem conexão no momento. Conecte-se à internet para fazer o primeiro login.';
+      return 'Sem conexão ou bloqueio de rede/domínio ao acessar o Firebase.';
     case 'auth/too-many-requests':
       return 'Muitas tentativas seguidas. Aguarde alguns instantes.';
     default:
-      return 'Não foi possível autenticar. Confira seus dados e tente novamente.';
+      return `Não foi possível autenticar (${code || msg || 'erro desconhecido'}).`;
+  }
+}
+
+async function loginWithGoogle() {
+  if (!fbAuth) return;
+  hideAuthError();
+
+  const provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  const btn = document.getElementById('googleSignInBtn');
+  if (btn) btn.disabled = true;
+
+  try {
+    await fbAuth.signInWithPopup(provider);
+  } catch (err) {
+    if (err && (err.code === 'auth/popup-blocked' || err.code === 'auth/operation-not-supported-in-this-environment')) {
+      try {
+        await fbAuth.signInWithRedirect(provider);
+        return;
+      } catch (redirectErr) {
+        showAuthError(translateAuthError(redirectErr));
+      }
+    } else if (!err || (err.code !== 'auth/popup-closed-by-user' && err.code !== 'auth/cancelled-popup-request')) {
+      showAuthError(translateAuthError(err));
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
